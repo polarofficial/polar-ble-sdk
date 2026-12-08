@@ -58,12 +58,24 @@ Non-platform dependencies follow these rules:
 - Device selection and pairing workflows
 - Forked SDK customizations and maintenance
 
-## Breaking Change Notice Period
+## Breaking Changes
+
+### Source compatibility between versions
+
+Every minor SDK release must be source-compatible for iOS and source/binary-compatible for Android. Public APIs may be added and deprecated in minor releases but not removed or changed incompatibly. Removals and incompatible signature changes are reserved for major releases. Existing applications should compile without code changes when moving to next minor version. Following conventions by apps should be followed to keep source compatibility:
+
+* Additional enumeration type values may be introduced in future minor releases. Use `@unknown default` in Swift, and `else -> ...` in Kotlin to handle the unknown enumeration type values until explicit handling is added.
+
+### Notice Period
 
 Polar announces breaking changes at least **two (2) minor releases before a MAJOR release**. For example, changes planned for 7.0 must be announced no later than 6.1, leaving 6.1 and 6.2 for users to test deprecation paths and prepare migration.
 
+### Minimum OS targets
+
 Breaking changes due updating minimum OS targets required by latest development tools on platforms -- Xcode tools for iOS, Android Studio tools for Android -- may be released as major SDK releases also without prior announcements by Polar. 
 Follow Apple and Google announcements on these types of changes to prepare for possible minimum platform OS updates that follow platform OS and toolchain releases. 
+
+
 
 ## Feature Announcement
 
@@ -103,5 +115,5 @@ SDK support documentation and related materials, including this policy, can be u
 
 ---
 
-**Last updated**: 2026-09-16  
-**Policy Version**: 1.0
+**Last updated**: 2026-12-08  
+**Policy Version**: 1.1
