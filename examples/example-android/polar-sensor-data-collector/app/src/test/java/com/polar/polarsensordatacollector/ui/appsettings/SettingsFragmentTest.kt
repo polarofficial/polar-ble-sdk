@@ -9,6 +9,7 @@ import androidx.preference.PreferenceManager
 import androidx.preference.SwitchPreferenceCompat
 import androidx.test.core.app.ApplicationProvider
 import com.polar.polarsensordatacollector.R
+import com.polar.polarsensordatacollector.di.PolarBleSdkModule
 import com.polar.polarsensordatacollector.testutil.FileProviderTestSupport
 import com.polar.polarsensordatacollector.testutil.HiltTestSupport
 import io.mockk.every
@@ -66,6 +67,46 @@ class SettingsFragmentTest {
         assertNotNull(fragment.findPreference<Preference>(fragment.getString(R.string.back_up_location)))
         assertNotNull(fragment.findPreference<Preference>(fragment.getString(R.string.back_up_enabled)))
         assertNotNull(fragment.findPreference<Preference>("export_logs"))
+    }
+
+    @Test
+    fun `automatic HR preference persists choice and clears restart warning when reverted`() {
+        // Arrange
+        every { PolarBleSdkModule.activeAutomaticHr(any()) } returns true
+        val (fragment, _) = launch()
+        val toggle = fragment.findPreference<SwitchPreferenceCompat>(PolarBleSdkModule.AUTOMATIC_HR_KEY)!!
+        val warning = fragment.findPreference<Preference>("automatic_hr_restart_required")!!
+        assertTrue(toggle.isChecked)
+        assertFalse(warning.isVisible)
+
+        // Act
+        toggle.performClick()
+
+        // Assert
+        assertFalse(PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PolarBleSdkModule.AUTOMATIC_HR_KEY, true))
+        assertTrue(warning.isVisible)
+        assertEquals(context.getString(R.string.automatic_hr_restart_active_on), warning.summary)
+
+        // Act
+        toggle.performClick()
+
+        // Assert
+        assertTrue(toggle.isChecked)
+        assertFalse(warning.isVisible)
+    }
+
+    @Test
+    fun `automatic HR preference shows pending change when active mode is off`() {
+        // Arrange
+        every { PolarBleSdkModule.activeAutomaticHr(any()) } returns false
+
+        // Act
+        val (fragment, _) = launch()
+
+        // Assert
+        val warning = fragment.findPreference<Preference>("automatic_hr_restart_required")!!
+        assertTrue(warning.isVisible)
+        assertEquals(context.getString(R.string.automatic_hr_restart_active_off), warning.summary)
     }
 
     @Test

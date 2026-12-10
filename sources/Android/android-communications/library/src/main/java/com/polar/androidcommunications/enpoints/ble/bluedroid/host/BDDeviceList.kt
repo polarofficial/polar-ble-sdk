@@ -29,7 +29,7 @@ internal class BDDeviceList {
         return sessions.fetch(object : AtomicSet.CompareFunction<BDDeviceSessionImpl?> {
             override fun compare(item: BDDeviceSessionImpl?): Boolean {
                 if (item != null) {
-                    return item.gatt != null && item.gatt == gatt
+                    return item.gatt === gatt
                 }
                 return false
             }

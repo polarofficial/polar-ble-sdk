@@ -24,6 +24,7 @@ import org.junit.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import protocol.PftpRequest
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.*
 import kotlin.system.measureTimeMillis
@@ -166,6 +167,68 @@ internal class BlePsFtpClientTest {
                 frame12.drop(1)).toByteArray()
 
         Assert.assertArrayEquals(expectedArray, output.toByteArray())
+    }
+
+    private fun injectWriteResponse(errorCode: Int) {
+        every { mockGattTxInterface.gattClientRequestStopScanning() } just runs
+        every { mockGattTxInterface.gattClientResumeScanning() } just runs
+        blePsFtpClient.descriptorWritten(RFC77_PFTP_MTU_CHARACTERISTIC, true, BleGattBase.ATT_SUCCESS)
+        every { mockGattTxInterface.transmitMessage(any(), any(), any(), any()) } answers {
+            blePsFtpClient.processServiceDataWritten(RFC77_PFTP_MTU_CHARACTERISTIC, 0)
+            blePsFtpClient.processServiceData(
+                RFC77_PFTP_MTU_CHARACTERISTIC,
+                byteArrayOf(0, errorCode.toByte(), (errorCode shr 8).toByte()), 0, true
+            )
+        }
+    }
+
+    private fun writeTestHeader() = PftpRequest.PbPFtpOperation.newBuilder()
+        .setCommand(PftpRequest.PbPFtpOperation.Command.PUT)
+        .setPath("/test.bin").build().toByteArray()
+
+    @Test
+    fun `write rejects early success as a protocol error`() {
+        injectWriteResponse(0)
+        Assert.assertThrows(BlePsFtpUtils.PftpProtocolError::class.java) {
+            runBlocking {
+                blePsFtpClient.write(writeTestHeader(), ByteArrayInputStream(ByteArray(2048))).collect {}
+            }
+        }
+        verify(exactly = 1) { mockGattTxInterface.transmitMessage(any(), any(), any(), any()) }
+        verify(exactly = 1) { mockGattTxInterface.gattClientResumeScanning() }
+    }
+
+    @Test
+    fun `write preserves nonzero early device error`() {
+        injectWriteResponse(103)
+        val error = Assert.assertThrows(BlePsFtpUtils.PftpResponseError::class.java) {
+            runBlocking {
+                blePsFtpClient.write(writeTestHeader(), ByteArrayInputStream(ByteArray(2048))).collect {}
+            }
+        }
+        assertEquals(103, error.error)
+    }
+
+    @Test
+    fun `write rejects early non-error response frame`() {
+        injectWriteResponse(0)
+        every { mockGattTxInterface.transmitMessage(any(), any(), any(), any()) } answers {
+            blePsFtpClient.processServiceDataWritten(RFC77_PFTP_MTU_CHARACTERISTIC, 0)
+            blePsFtpClient.processServiceData(RFC77_PFTP_MTU_CHARACTERISTIC, byteArrayOf(0x02, 0x00), 0, true)
+        }
+        val error = Assert.assertThrows(BlePsFtpUtils.PftpProtocolError::class.java) {
+            runBlocking { blePsFtpClient.write(writeTestHeader(), ByteArrayInputStream(ByteArray(2048))).collect {} }
+        }
+        assertEquals("Stream canceled", error.message)
+        verify(exactly = 1) { mockGattTxInterface.transmitMessage(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `write accepts success after final frame`() = runBlocking {
+        injectWriteResponse(0)
+        val progress = mutableListOf<Long>()
+        blePsFtpClient.write(writeTestHeader(), ByteArrayInputStream(byteArrayOf(1))).collect { progress.add(it) }
+        assertEquals(1L, progress.last())
     }
 
     @Test

@@ -77,6 +77,8 @@ interface PolarOnlineStreamingApi {
      * the connection is closed, error occurs or flow collection is cancelled.
      *
      * Requires feature [PolarBleApi.PolarBleSdkFeature.FEATURE_HR]
+     * If automatic HR notifications are disabled in [PolarBleSdkOptions], collection enables
+     * notifications and cancellation of the last collector disables them.
      *
      * @param identifier Polar device id found printed on the sensor/device or bt address
      * @return [Flow] of [PolarHrData]
@@ -84,7 +86,8 @@ interface PolarOnlineStreamingApi {
     fun startHrStreaming(identifier: String): Flow<PolarHrData>
 
     /**
-     * Stops heart rate stream.
+     * Stops heart rate stream. If automatic HR notifications are disabled, this stops all
+     * heart rate collectors for the device and disables its heart rate notifications.
      *
      * @param identifier Polar device id found printed on the sensor/device or bt address
      * @throws Throwable if stopping the heart rate measurement fails

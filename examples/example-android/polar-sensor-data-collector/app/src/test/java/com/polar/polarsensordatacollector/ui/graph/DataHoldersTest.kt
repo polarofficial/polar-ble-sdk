@@ -98,4 +98,85 @@ class DataHoldersTest {
         assertTrue(AccDataHolder.accState.value.accSamples.isEmpty())
         assertEquals(AccDataHolder.AccSample(0, 0, 0), AccDataHolder.accState.value.currentAcc)
     }
+
+    @Test
+    fun `ecg updates from many threads do not crash`() {
+        val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val threads = List(4) {
+            Thread {
+                try {
+                    repeat(20_000) { n ->
+                        EcgDataHolder.updateEcg(n)
+                        if (n % 5_000 == 0) EcgDataHolder.clear()
+                    }
+                } catch (e: Throwable) {
+                    errors.add(e)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertTrue(errors.toString(), errors.isEmpty())
+        assertTrue(EcgDataHolder.ecgState.value.ecgSamples.size <= ECG_BUFFER_SIZE)
+    }
+
+    @Test
+    fun `acc updates from many threads do not crash`() {
+        val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val threads = List(4) {
+            Thread {
+                try {
+                    repeat(5_000) { n ->
+                        AccDataHolder.updateAcc(n, n, n)
+                        if (n % 1_000 == 0) AccDataHolder.clear()
+                    }
+                } catch (e: Throwable) {
+                    errors.add(e)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertTrue(errors.toString(), errors.isEmpty())
+    }
+
+    @Test
+    fun `hr updates from many threads do not crash`() {
+        val errors = java.util.concurrent.ConcurrentLinkedQueue<Throwable>()
+        val threads = List(4) {
+            Thread {
+                try {
+                    repeat(5_000) { n ->
+                        HrDataHolder.updateHr(n)
+                        if (n % 1_000 == 0) HrDataHolder.clear()
+                    }
+                } catch (e: Throwable) {
+                    errors.add(e)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertTrue(errors.toString(), errors.isEmpty())
+    }
+
+    @Test
+    fun `acc keeps only latest samples when buffer is full`() {
+        repeat(ACC_BUFFER_SIZE + 2) { AccDataHolder.updateAcc(it, it, it) }
+
+        val samples = AccDataHolder.accState.value.accSamples
+        assertEquals(ACC_BUFFER_SIZE, samples.size)
+        assertEquals(AccDataHolder.AccSample(2, 2, 2), samples.first())
+        assertEquals(AccDataHolder.AccSample(ACC_BUFFER_SIZE + 1, ACC_BUFFER_SIZE + 1, ACC_BUFFER_SIZE + 1), samples.last())
+    }
+
+    @Test
+    fun `hr keeps only latest samples when buffer is full`() {
+        repeat(HR_BUFFER_SIZE + 2) { HrDataHolder.updateHr(it) }
+
+        val samples = HrDataHolder.hrState.value.hrSamples
+        assertEquals(HR_BUFFER_SIZE, samples.size)
+        assertEquals(HrDataHolder.HrSample(2), samples.first())
+        assertEquals(HrDataHolder.HrSample(HR_BUFFER_SIZE + 1), samples.last())
+    }
 }

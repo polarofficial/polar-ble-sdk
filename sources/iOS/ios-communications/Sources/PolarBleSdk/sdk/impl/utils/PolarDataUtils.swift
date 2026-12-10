@@ -27,6 +27,8 @@ internal class PolarDataUtils {
             return PmdMeasurementType.skinTemperature
         case .pressure:
             return PmdMeasurementType.pressure
+        case .derivedMeasurement:
+            return PmdMeasurementType.derivedMeasurement
         }
     }
     
@@ -52,6 +54,8 @@ internal class PolarDataUtils {
             return PolarDeviceDataType.pressure
         case .skinTemperature:
             return PolarDeviceDataType.skinTemperature
+        case .derivedMeasurement:
+            return PolarDeviceDataType.derivedMeasurement
         default:
             throw PolarErrors.polarBleSdkInternalException(description: "Error when map measurement type \(pmdMeasurementType) to Polar feature" )
         }

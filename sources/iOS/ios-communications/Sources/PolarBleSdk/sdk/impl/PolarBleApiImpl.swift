@@ -48,6 +48,9 @@ import UIKit
     }
     
     let listener: CBDeviceListenerImpl
+    var deviceSessionStateChanges: AnyPublisher<(session: BleDeviceSession, state: BleDeviceSession.DeviceSessionState), Error> {
+        listener.monitorDeviceSessionState()
+    }
     let queue: DispatchQueue
     let scheduler: DispatchQueue
     var connectSubscriptions = [String: Task<Void, Never>]()
@@ -57,10 +60,21 @@ import UIKit
     /// Populated as features become ready during device setup; cleared on disconnect.
     private var readyFeaturesMap = [String: Set<PolarBleSdkFeature>]()
     private let readyFeaturesLock = NSLock()
+    /// Devices with an open session. `connectToDevice` sends `deviceConnected` again for them.
+    private var openedDeviceIds = Set<String>()
+    /// Services whose clients are already set up for the current connection; cleared when the session leaves `.sessionOpen`.
+    private var initializedServices = [String: Set<CBUUID>]()
+    /// Last features readiness result, keyed by device identifier. `connectToDevice` sends it again for an open session.
+    private var lastFeaturesReadiness = [String: (ready: [PolarBleSdkFeature], unavailable: [PolarBleSdkFeature])]()
     /// Tracks available telemetry types per device identifier.
     internal var telemetryAvailabilityMap = [String: [PolarDeviceTelemetryType]]()
     internal let telemetryAvailabilityLock = NSLock()
     var serviceList = [CBUUID.init(string: "180D")]
+
+    func nearbyDeviceSessions() -> AnyPublisher<BleDeviceSession, Error> {
+        listener.searchForNearbyDevices(serviceList)
+    }
+
 #if os(iOS)
     internal var isApplicationInBackground: Bool {
         if Thread.isMainThread {
@@ -72,23 +86,32 @@ import UIKit
     }
 #endif
     let features:Set<PolarBleSdkFeature>
+    let automaticallySubscribeToHrNotifications: Bool
     let apiCallGuard: PolarApiCallGuard
+    let alarmSupportCache = PolarAlarmSupportCache()
+    let alarmObservers = PolarAlarmObserverTracker()
     // MDS uses its own BLE client, so its calls are guarded separately and do not block file system calls.
     let mdsApiCallGuard: PolarApiCallGuard
     let PMDFilePath = "/PMDFILES.TXT"
-    public private(set) var serviceClientUtils: PolarServiceClientUtils
+    public internal(set) var serviceClientUtils: PolarServiceClientUtils
     var fileUtils: PolarFileUtils
     var lastDerivedMethodsCache = [String: [Int: Set<Int>]]()
 
-    required public init(_ queue: DispatchQueue, features: Set<PolarBleSdkFeature>, restoreIdentifier: String? = nil) {
+    required public convenience init(_ queue: DispatchQueue, features: Set<PolarBleSdkFeature>, restoreIdentifier: String? = nil) {
+        self.init(queue, features: features, restoreIdentifier: restoreIdentifier, options: PolarBleSdkOptions())
+    }
+
+    init(_ queue: DispatchQueue, features: Set<PolarBleSdkFeature>, restoreIdentifier: String? = nil, options: PolarBleSdkOptions) {
         let resolvedFeatures = features.isEmpty ? Set(PolarBleSdkFeature.allCases) : features
+        let automaticHr = options.automaticallySubscribeToHrNotifications
         var clientList: [(_ gattServiceTransmitter: BleAttributeTransportProtocol) -> BleGattClientBase] = []
         self.features = resolvedFeatures
+        self.automaticallySubscribeToHrNotifications = automaticHr
         
         // BleHrClient
         if(resolvedFeatures.contains(PolarBleSdkFeature.feature_hr) ||
            resolvedFeatures.contains(PolarBleSdkFeature.feature_polar_online_streaming) ) {
-            clientList.append(BleHrClient.init)
+            clientList.append { BleHrClient(gattServiceTransmitter: $0, automaticallySubscribeToHrNotifications: automaticHr) }
         }
         
         // BleDisClient
@@ -122,7 +145,8 @@ import UIKit
            resolvedFeatures.contains(PolarBleSdkFeature.feature_polar_firmware_update) ||
            resolvedFeatures.contains(PolarBleSdkFeature.feature_polar_led_animation) ||
            resolvedFeatures.contains(PolarBleSdkFeature.feature_polar_spo2_test_data) ||
-           resolvedFeatures.contains(PolarBleSdkFeature.feature_polar_watch_faces_configuration)) {
+           resolvedFeatures.contains(PolarBleSdkFeature.feature_polar_watch_faces_configuration) ||
+           resolvedFeatures.contains(PolarBleSdkFeature.feature_polar_alarm)) {
             clientList.append(BlePsFtpClient.init)
             //TODO, why this is needed?
             serviceList.append(CBUUID.init(string: "FEEE"))
@@ -204,22 +228,31 @@ import UIKit
         }
     }
     
+    static func deviceInfo(for session: BleDeviceSession) -> PolarDeviceInfo {
+        let hasSAGRFCFileSystem = (BlePolarDeviceCapabilitiesUtility.fileSystemType(session.advertisementContent.polarDeviceType) == BlePolarDeviceCapabilitiesUtility.FileSystemType.polarFileSystemV2)
+        return PolarDeviceInfo(
+            session.advertisementContent.polarDeviceIdUntouched.count != 0 ? session.advertisementContent.polarDeviceIdUntouched : session.address.uuidString,
+            session.address, Int(session.advertisementContent.rssiFilter.rssi),session.advertisementContent.name,true, hasSAGRFCFileSystem)
+    }
+
     // from BleDeviceSessionStateObserver
     func stateChanged(_ session: BleDeviceSession) {
         deviceSessionState = session.state
-        let hasSAGRFCFileSystem = (BlePolarDeviceCapabilitiesUtility.fileSystemType(session.advertisementContent.polarDeviceType) == BlePolarDeviceCapabilitiesUtility.FileSystemType.polarFileSystemV2)
-        let info = PolarDeviceInfo(
-            session.advertisementContent.polarDeviceIdUntouched.count != 0 ? session.advertisementContent.polarDeviceIdUntouched : session.address.uuidString,
-            session.address, Int(session.advertisementContent.rssiFilter.rssi),session.advertisementContent.name,true, hasSAGRFCFileSystem)
+        let info = Self.deviceInfo(for: session)
+        if session.state != .sessionOpen {
+            _ = readyFeaturesLock.withLock { initializedServices.removeValue(forKey: info.deviceId) }
+        }
         switch session.state {
         case .sessionOpen:
-            self.observer?.deviceConnected(info)
+            notifyDeviceConnected(info)
             self.setupDevice(session)
         case .sessionOpenPark where session.previousState == .sessionOpen: fallthrough
         case .sessionClosed where session.previousState == .sessionOpen: fallthrough
         case .sessionClosed where session.previousState == .sessionClosing:
             let dis1 = readyFeaturesLock.withLock {
                 readyFeaturesMap.removeValue(forKey: info.deviceId)
+                openedDeviceIds.remove(info.deviceId)
+                lastFeaturesReadiness.removeValue(forKey: info.deviceId)
                 return featureCheckSubscriptions.removeValue(forKey: info.deviceId)
             }
             dis1?.cancel()
@@ -234,6 +267,8 @@ import UIKit
         case .sessionOpenPark where session.previousState == .sessionOpening:
             let dis2 = readyFeaturesLock.withLock {
                 readyFeaturesMap.removeValue(forKey: info.deviceId)
+                openedDeviceIds.remove(info.deviceId)
+                lastFeaturesReadiness.removeValue(forKey: info.deviceId)
                 return featureCheckSubscriptions.removeValue(forKey: info.deviceId)
             }
             dis2?.cancel()
@@ -245,9 +280,11 @@ import UIKit
             let disconnectInfo = PolarBleApiImpl.disconnectInfo(for: session)
             self.observer?.deviceDisconnected(info, info: disconnectInfo)
             self.observer?.deviceDisconnected(info, pairingError: disconnectInfo.recoveryAction == .removePairingAndPairAgain)
-        case .sessionClosed where session.disconnectedDueRemovedPairing:
+        case .sessionClosed where session.disconnectedDueRemovedPairing || session.connectionAttemptsExhausted:
             let dis3 = readyFeaturesLock.withLock {
                 readyFeaturesMap.removeValue(forKey: info.deviceId)
+                openedDeviceIds.remove(info.deviceId)
+                lastFeaturesReadiness.removeValue(forKey: info.deviceId)
                 return featureCheckSubscriptions.removeValue(forKey: info.deviceId)
             }
             dis3?.cancel()
@@ -324,11 +361,20 @@ import UIKit
         return discoveredServices.contains(BleHrClient.HR_SERVICE) && hasHrClient(session)
     }
 
-    private func isHeartRateFeatureReady(_ session: BleDeviceSession) -> AnyPublisher<FeatureState, Never> {
+    func isHeartRateFeatureReady(_ session: BleDeviceSession) -> AnyPublisher<FeatureState, Never> {
         guard let hrClient = session.fetchGattClient(BleHrClient.HR_SERVICE) as? BleHrClient else {
             return Just(.notAvailable).eraseToAnyPublisher()
         }
-        let state: FeatureState = hrClient.isCharacteristicNotificationEnabled(BleHrClient.HR_MEASUREMENT) ? .ready : .notReady
+        let state: FeatureState
+        if hrClient.isReadyForStreaming() {
+            state = .ready
+        } else if automaticallySubscribeToHrNotifications {
+            state = .notReady
+        } else if !hrClient.isCharacteristicsDiscovered() {
+            state = .notReady
+        } else {
+            state = .notAvailable
+        }
         return Just(state).eraseToAnyPublisher()
     }
 
@@ -592,6 +638,10 @@ import UIKit
         return discoveredServices.contains(BlePsFtpClient.PSFTP_SERVICE) && hasPsFtpClient(session)
     }
 
+    private func isPolarAlarmFeatureAvailable(_ session: BleDeviceSession, _ discoveredServices: [CBUUID]) -> Bool {
+        return discoveredServices.contains(BlePsFtpClient.PSFTP_SERVICE) && hasPsFtpClient(session)
+    }
+
     private func isWatchFacesConfigurationFeatureReady(_ session: BleDeviceSession) -> AnyPublisher<FeatureState, Never> {
         return isFtpReady(session)
     }
@@ -652,6 +702,8 @@ import UIKit
             return isPolarSpo2TestDataFeatureAvailable(session, discoveredServices)
         case .feature_polar_watch_faces_configuration:
             return isWatchFacesConfigurationFeatureAvailable(session, discoveredServices)
+        case .feature_polar_alarm:
+            return isPolarAlarmFeatureAvailable(session, discoveredServices)
         case .feature_telemetry_data_streaming:
             return isMemfaultStreamingFeatureAvailable(session, discoveredServices)
         }
@@ -701,6 +753,8 @@ import UIKit
             return isPolarSpo2TestDataFeatureReady(session)
         case .feature_polar_watch_faces_configuration:
             return isWatchFacesConfigurationFeatureReady(session)
+        case .feature_polar_alarm:
+            return isFtpReady(session)
         case .feature_telemetry_data_streaming:
             return isMdsReady(session)
         }
@@ -785,7 +839,7 @@ import UIKit
                     guard !session.hasEstablishedConnection, attempt < 2 else {
                         let requestedFeatures = self.features.isEmpty ? PolarBleSdkFeature.allCases : Array(self.features)
                         let deviceId = session.advertisementContent.polarDeviceIdUntouched.isEmpty ? session.address.uuidString : session.advertisementContent.polarDeviceIdUntouched
-                        self.deviceFeaturesObserver?.bleSdkFeaturesReadiness(deviceId, ready: [], unavailable: requestedFeatures)
+                        self.notifyFeaturesReadiness(deviceId, ready: [], unavailable: requestedFeatures)
                         return
                     }
                     session.retryServiceDiscovery()
@@ -800,9 +854,14 @@ import UIKit
             do {
                 for try await uuid in session.monitorServicesDiscovered(true) {
                     guard let client = session.fetchGattClient(uuid) else { continue }
+                    // Cached services are emitted again when characteristic discovery completes (e.g. after
+                    // state restoration), and .sessionOpen can be reported again without a disconnect.
+                    guard self.markServiceInitialized(uuid, deviceId: deviceId) else { continue }
                     switch uuid {
                     case BleHrClient.HR_SERVICE:
-                        self.startHrObserver(client as! BleHrClient, deviceId: deviceId)
+                        if self.automaticallySubscribeToHrNotifications, let hrClient = client as? BleHrClient {
+                            self.startHrObserver(hrClient, deviceId: deviceId)
+                        }
                     case BleBasClient.BATTERY_SERVICE:
                         let batteryClient = client as! BleBasClient
                         Task { [weak self] in
@@ -862,6 +921,11 @@ import UIKit
         }
     }
 
+    /// Returns true only the first time a service is seen for the current connection.
+    private func markServiceInitialized(_ uuid: CBUUID, deviceId: String) -> Bool {
+        readyFeaturesLock.withLock { initializedServices[deviceId, default: []].insert(uuid).inserted }
+    }
+
     private func makeFeaturesReadyCallbackWhenReady(session: BleDeviceSession, discoveredServices: [CBUUID], requestedFeatures: [PolarBleSdkFeature]) {
         let deviceId = session.advertisementContent.polarDeviceIdUntouched.count != 0 ?
             session.advertisementContent.polarDeviceIdUntouched :
@@ -872,7 +936,7 @@ import UIKit
         })
 
         if availableFeaturesSet.isEmpty {
-            self.deviceFeaturesObserver?.bleSdkFeaturesReadiness(deviceId, ready: [], unavailable: requestedFeatures)
+            self.notifyFeaturesReadiness(deviceId, ready: [], unavailable: requestedFeatures)
             return
         }
 
@@ -901,7 +965,7 @@ import UIKit
                     let orderedReadyFeatures = requestedFeatures.filter { readyFeatures.contains($0) }
                     let orderedUnavailableFeatures = requestedFeatures.filter { !availableFeaturesSet.contains($0) || polledUnavailableFeatures.contains($0) }
                     BleLogger.trace("Timeout/disconnect, calling bleSdkFeaturesReadiness with ready: \(orderedReadyFeatures), unavailable: \(orderedUnavailableFeatures)")
-                    self.deviceFeaturesObserver?.bleSdkFeaturesReadiness(deviceId, ready: orderedReadyFeatures, unavailable: orderedUnavailableFeatures)
+                    self.notifyFeaturesReadiness(deviceId, ready: orderedReadyFeatures, unavailable: orderedUnavailableFeatures)
                 }
                 _ = self.readyFeaturesLock.withLock { self.featureCheckSubscriptions.removeValue(forKey: deviceId) }
             })
@@ -931,11 +995,46 @@ import UIKit
                     session.markConnectionEstablished()
                     let orderedReadyFeatures = requestedFeatures.filter { availableFeaturesSet.contains($0) && !polledUnavailableFeatures.contains($0) }
                     let orderedUnavailableFeatures = requestedFeatures.filter { !availableFeaturesSet.contains($0) || polledUnavailableFeatures.contains($0) }
-                    self.deviceFeaturesObserver?.bleSdkFeaturesReadiness(deviceId, ready: orderedReadyFeatures, unavailable: orderedUnavailableFeatures)
+                    self.notifyFeaturesReadiness(deviceId, ready: orderedReadyFeatures, unavailable: orderedUnavailableFeatures)
                     allReadyCallbackSent = true
                 }
             }
         readyFeaturesLock.withLock { featureCheckSubscriptions[deviceId] = cancellable }
+    }
+
+    func notifyDeviceConnected(_ info: PolarDeviceInfo) {
+        _ = readyFeaturesLock.withLock { openedDeviceIds.insert(info.deviceId) }
+        observer?.deviceConnected(info)
+    }
+
+    func notifyFeaturesReadiness(_ deviceId: String, ready: [PolarBleSdkFeature], unavailable: [PolarBleSdkFeature]) {
+        readyFeaturesLock.withLock { lastFeaturesReadiness[deviceId] = (ready, unavailable) }
+        deviceFeaturesObserver?.bleSdkFeaturesReadiness(deviceId, ready: ready, unavailable: unavailable)
+    }
+
+    /// Send the stored `deviceConnected` and feature readiness callbacks again for an open session.
+    /// An app that asks to connect an open device, for example after the system restored the connection,
+    /// can have lost the first callbacks.
+    func replayOpenSessionCallbacks(_ info: PolarDeviceInfo) {
+        let (connectedOpened, readiness) = readyFeaturesLock.withLock {
+            (openedDeviceIds.contains(info.deviceId), lastFeaturesReadiness[info.deviceId])
+        }
+        let sendReadiness = { [weak self] in
+            guard let readiness else { return }
+            DispatchQueue.main.async {
+                readiness.ready.forEach { self?.deviceFeaturesObserver?.bleSdkFeatureReady(info.deviceId, feature: $0) }
+                self?.deviceFeaturesObserver?.bleSdkFeaturesReadiness(info.deviceId, ready: readiness.ready, unavailable: readiness.unavailable)
+            }
+        }
+        if connectedOpened {
+            // Send the feature callbacks after deviceConnected, as in the normal flow.
+            scheduler.async { [weak self] in
+                self?.observer?.deviceConnected(info)
+                sendReadiness()
+            }
+        } else {
+            sendReadiness()
+        }
     }
 
     private func startHrObserver(_ client: BleHrClient, deviceId: String) {
@@ -943,7 +1042,7 @@ import UIKit
             do {
                 for try await value in client.observeHrNotifications(true) {
                     self?.deviceHrObserver?.hrValueReceived(
-                        deviceId, data: (hr: UInt8(value.hr), rrs: value.rrs, rrsMs: value.rrsMs,
+                        deviceId, data: (hr: UInt8(clamping: value.hr), rrs: value.rrs, rrsMs: value.rrsMs,
                                          contact: value.sensorContact, contactSupported: value.sensorContactSupported))
                 }
             } catch {
@@ -1085,48 +1184,25 @@ extension PolarBleApiImpl: PolarBleApi  {
 
     func searchForDevice(withRequiredDeviceNamePrefix requiredDeviceNamePrefix: String? = "Polar") -> AsyncThrowingStream<PolarDeviceInfo, Error> {
         logApiCall("searchForDevice", ("withRequiredDeviceNamePrefix", requiredDeviceNamePrefix))
-        return AsyncThrowingStream { continuation in
-            var seenDeviceIds = Set<String>()
-            let task = Task {
-                do {
-                    try await listener.search(serviceList, identifiers: nil, fetchKnownDevices: true)
-                        .asyncForEach { sess in
-                            let name = sess.advertisementContent.name
-                            guard requiredDeviceNamePrefix == nil || requiredDeviceNamePrefix == "" || name.containsCaseInsensitive(requiredDeviceNamePrefix!) else { return }
-                            let deviceId = sess.advertisementContent.polarDeviceIdUntouched
-                            guard !seenDeviceIds.contains(deviceId) else { return }
-                            seenDeviceIds.insert(deviceId)
-                            let hasSAGRFCFileSystem = BlePolarDeviceCapabilitiesUtility.fileSystemType(
-                                sess.advertisementContent.polarDeviceType) == .polarFileSystemV2
-                            continuation.yield((deviceId,
-                                address: sess.address,
-                                rssi: Int(sess.advertisementContent.medianRssi),
-                                name: name,
-                                connectable: sess.advertisementContent.isConnectable,
-                                hasSAGRFCFileSystem: hasSAGRFCFileSystem))
-                        }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        return nearbyDevices(matching: requiredDeviceNamePrefix)
     }
     
     func searchForDevice(withNameContaining nameContaining: String? = "Polar") -> AsyncThrowingStream<PolarDeviceInfo, Error> {
         logApiCall("searchForDevice", ("withNameContaining", nameContaining))
+        return nearbyDevices(matching: nameContaining)
+    }
+
+    private func nearbyDevices(matching namePattern: String?) -> AsyncThrowingStream<PolarDeviceInfo, Error> {
         return AsyncThrowingStream { continuation in
-            var seenDeviceIds = Set<String>()
             let task = Task {
+                var seenDeviceIds = Set<String>()
                 do {
-                    try await listener.search(serviceList, identifiers: nil, fetchKnownDevices: true)
+                    try await nearbyDeviceSessions()
                         .asyncForEach { sess in
                             let name = sess.advertisementContent.name
-                            guard nameContaining == nil || nameContaining == "" || name.containsCaseInsensitive(nameContaining!) else { return }
+                            if let namePattern, !namePattern.isEmpty, !name.containsCaseInsensitive(namePattern) { return }
                             let deviceId = sess.advertisementContent.polarDeviceIdUntouched
-                            guard !seenDeviceIds.contains(deviceId) else { return }
-                            seenDeviceIds.insert(deviceId)
+                            guard seenDeviceIds.insert(deviceId).inserted else { return }
                             let hasSAGRFCFileSystem = BlePolarDeviceCapabilitiesUtility.fileSystemType(
                                 sess.advertisementContent.polarDeviceType) == .polarFileSystemV2
                             continuation.yield((deviceId,
@@ -1206,6 +1282,9 @@ extension PolarBleApiImpl: PolarBleApi  {
 #if os(watchOS)
             session!.connectionType = .directConnection
 #endif
+            if session!.state == .sessionOpen {
+                replayOpenSessionCallbacks(Self.deviceInfo(for: session!))
+            }
             self.listener.openSessionDirect(session!)
         } else {
             let peripheralIdentifier = listener.knownPeripheralIdentifier(for: identifier)
@@ -1440,7 +1519,7 @@ extension PolarBleApiImpl: PolarBleApi  {
         case .temperature: return try await querySettings(identifier, type: .temperature, recordingType: .online)
         case .skinTemperature: return try await querySettings(identifier, type: .skinTemperature, recordingType: .online)
         case .pressure: return try await querySettings(identifier, type: .pressure, recordingType: .online)
-        case .ppi, .hr: throw PolarErrors.operationNotSupported
+        case .ppi, .hr, .derivedMeasurement: throw PolarErrors.operationNotSupported
         }
     }
 
@@ -1454,7 +1533,7 @@ extension PolarBleApiImpl: PolarBleApi  {
         case .ppg: return try await queryFullSettings(identifier, type: .ppg, recordingType: .online)
         case .magnetometer: return try await queryFullSettings(identifier, type: .mgn, recordingType: .online)
         case .gyro: return try await queryFullSettings(identifier, type: .gyro, recordingType: .online)
-        case .ppi, .hr, .temperature, .pressure, .skinTemperature: throw PolarErrors.operationNotSupported
+        case .ppi, .hr, .temperature, .pressure, .skinTemperature, .derivedMeasurement: throw PolarErrors.operationNotSupported
         }
     }
 
@@ -1531,6 +1610,28 @@ extension PolarBleApiImpl: PolarBleApi  {
     
     func startHrStreaming(_ identifier: String) -> AsyncThrowingStream<PolarHrData, Error> {
         logApiCall("startHrStreaming", ("identifier", identifier))
+        if !automaticallySubscribeToHrNotifications {
+            return AsyncThrowingStream { continuation in
+                do {
+                    let session = try serviceClientUtils.sessionHrClientReady(identifier)
+                    guard let client = session.fetchGattClient(BleHrClient.HR_SERVICE) as? BleHrClient else {
+                        throw PolarErrors.serviceNotFound
+                    }
+                    let stream = client.observeHrNotifications(true)
+                    let task = Task {
+                        do {
+                            for try await notification in stream {
+                                continuation.yield(Self.polarHrData(from: notification))
+                            }
+                            continuation.finish()
+                        } catch { continuation.finish(throwing: self.handleError(error)) }
+                    }
+                    continuation.onTermination = { _ in task.cancel() }
+                } catch {
+                    continuation.finish(throwing: self.handleError(error))
+                }
+            }
+        }
         // Create or reuse a multicast for this device so the BLE upstream is shared.
         let multicast: MulticastAsyncStream<BleHrClient.BleHrNotification> = readyFeaturesLock.withLock {
             if let existing = hrMulticasts[identifier] { return existing }
@@ -1562,8 +1663,7 @@ extension PolarBleApiImpl: PolarBleApi  {
             let task = Task {
                 do {
                     for try await notification in consumer {
-                        let hrData: PolarHrData = [(hr: UInt8(notification.hr), ppgQuality: 0, correctedHr: 0, rrsMs: notification.rrsMs, rrAvailable: notification.rrPresent, contactStatus: notification.sensorContact, contactStatusSupported: notification.sensorContactSupported)]
-                        continuation.yield(hrData)
+                        continuation.yield(Self.polarHrData(from: notification))
                     }
                     continuation.finish()
                 } catch { continuation.finish(throwing: self.handleError(error)) }
@@ -1603,9 +1703,24 @@ extension PolarBleApiImpl: PolarBleApi  {
     }
 
 
+    /// Maps one HR notification to a sample. A 16-bit HR value above 255 is clamped to 255.
+    static func polarHrData(from notification: BleHrClient.BleHrNotification) -> PolarHrData {
+        return [(hr: UInt8(clamping: notification.hr), ppgQuality: 0, correctedHr: 0, rrsMs: notification.rrsMs,
+                 rrAvailable: notification.rrPresent, contactStatus: notification.sensorContact,
+                 contactStatusSupported: notification.sensorContactSupported)]
+    }
+
     func stopHrStreaming(_ identifier: String) async throws {
         logApiCall("stopHrStreaming", ("identifier", identifier))
         do {
+            if !automaticallySubscribeToHrNotifications {
+                let session = try self.serviceClientUtils.sessionHrClientReady(identifier)
+                guard let hrClient = session.fetchGattClient(BleHrClient.HR_SERVICE) as? BleHrClient else {
+                    throw PolarErrors.serviceNotFound
+                }
+                try await hrClient.stopOnDemandHrNotifications()
+                return
+            }
             let session = try self.serviceClientUtils.sessionPmdClientReady(identifier)
             let hrClient = session.fetchGattClient(BleHrClient.HR_SERVICE) as! BleHrClient
             BleLogger.trace("Stop heart rate online streaming. Device: \(identifier)")
@@ -1849,10 +1964,26 @@ extension PolarBleApiImpl: PolarBleApi  {
     }
 
     
+    private func firmwareUpdateApi(fmaBaseURL: String) throws -> FirmwareUpdateApi {
+        do {
+            return FirmwareUpdateApi(baseURL: try FirmwareUpdateApi.validatedBaseURL(fmaBaseURL))
+        } catch {
+            throw PolarErrors.invalidArgument(description: error.localizedDescription)
+        }
+    }
+
     func checkFirmwareUpdate(_ identifier: String) -> AsyncThrowingStream<CheckFirmwareUpdateStatus, Error> {
+        checkFirmwareUpdate(identifier, fwApi: FirmwareUpdateApi())
+    }
+
+    func checkFirmwareUpdate(_ identifier: String, fmaBaseURL: String) throws -> AsyncThrowingStream<CheckFirmwareUpdateStatus, Error> {
+        try checkFirmwareUpdate(identifier, fwApi: firmwareUpdateApi(fmaBaseURL: fmaBaseURL))
+    }
+
+    func checkFirmwareUpdate(_ identifier: String, fwApi: FirmwareUpdateApi) -> AsyncThrowingStream<CheckFirmwareUpdateStatus, Error> {
         logApiCall("checkFirmwareUpdate", ("identifier", identifier))
         return AsyncThrowingStream { continuation in
-            Task {
+            let task = Task {
                 do {
                     let session = try self.serviceClientUtils.sessionFtpClientReady(identifier)
                     guard let client = session.fetchGattClient(BlePsFtpClient.PSFTP_SERVICE) as? BlePsFtpClient else {
@@ -1874,34 +2005,43 @@ extension PolarBleApiImpl: PolarBleApi  {
                         continuation.finish()
                         return
                     }
-                    let fwApi = FirmwareUpdateApi()
-                    let result = try await withCheckedThrowingContinuation { (cont: CheckedContinuation<FirmwareUpdateResponse?, Error>) in
+                    try Task.checkCancellation()
+                    let result = await withCheckedContinuation { cont in
                         fwApi.checkFirmwareUpdate(firmwareUpdateRequest: firmwareUpdateRequest) { response in
-                            switch response {
-                            case .success(let result): cont.resume(returning: result)
-                            case .failure: cont.resume(returning: nil)
-                            }
+                            cont.resume(returning: response)
                         }
                     }
-                    if let result = result, let url = result.fileUrl, !url.isEmpty {
+                    switch result {
+                    case .success(let result) where result.fileUrl?.isEmpty == false:
                         continuation.yield(.checkFwUpdateAvailable(version: result.version ?? "", mandatory: result.mandatory))
-                    } else {
+                    case .success:
                         continuation.yield(.checkFwUpdateNotAvailable(details: "No new firmware available"))
+                    case .failure(let error):
+                        continuation.yield(.checkFwUpdateFailed(details: error.localizedDescription))
                     }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
     
     func updateFirmware(_ identifier: String) -> AsyncThrowingStream<FirmwareUpdateStatus, Error> {
+        updateFirmware(identifier, fmaApi: FirmwareUpdateApi())
+    }
+
+    func updateFirmware(_ identifier: String, fmaBaseURL: String) throws -> AsyncThrowingStream<FirmwareUpdateStatus, Error> {
+        try updateFirmware(identifier, fmaApi: firmwareUpdateApi(fmaBaseURL: fmaBaseURL))
+    }
+
+    private func updateFirmware(_ identifier: String, fmaApi: FirmwareUpdateApi) -> AsyncThrowingStream<FirmwareUpdateStatus, Error> {
         logApiCall("updateFirmware", ("identifier", identifier))
         return AsyncThrowingStream { continuation in
             Task {
                 do {
-                    for try await status in self.updateFirmwareAsync(identifier) {
+                    for try await status in self.updateFirmwareAsync(identifier, fmaApi: fmaApi) {
                         continuation.yield(status)
                     }
                     continuation.finish()
@@ -1932,7 +2072,7 @@ extension PolarBleApiImpl: PolarBleApi  {
 
 
         
-    private func updateFirmwareAsync(_ identifier: String, firmwareURL: URL? = nil) -> AsyncThrowingStream<FirmwareUpdateStatus, Error> {
+    private func updateFirmwareAsync(_ identifier: String, firmwareURL: URL? = nil, fmaApi: FirmwareUpdateApi? = nil) -> AsyncThrowingStream<FirmwareUpdateStatus, Error> {
         return AsyncThrowingStream { continuation in
             Task {
                 let session = try? self.serviceClientUtils.sessionFtpClientReady(identifier)
@@ -1955,22 +2095,29 @@ extension PolarBleApiImpl: PolarBleApi  {
                 defer { self.automaticReconnection = automaticReconnection }
                 do {
                     // Resolve Firmware URL
-                    let (availableVersionInfo, url, _): (String?, String?, FirmwareUpdateStatus)
+                    let (availableVersionInfo, url, lookupStatus): (String?, String?, FirmwareUpdateStatus)
                     if let firmwareURL = firmwareURL {
-                        (availableVersionInfo, url, _) = (firmwareURL.lastPathComponent, firmwareURL.absoluteString, FirmwareUpdateStatus.preparingDeviceForFwUpdate(details: "Preparing for firmware update"))
+                        (availableVersionInfo, url, lookupStatus) = (firmwareURL.lastPathComponent, firmwareURL.absoluteString, FirmwareUpdateStatus.preparingDeviceForFwUpdate(details: "Preparing for firmware update"))
+                    } else if let fmaApi = fmaApi {
+                        (availableVersionInfo, url, lookupStatus) = try await self.checkFirmwareUrlAvailabilityAsync(identifier, fwApi: fmaApi)
                     } else {
-                        (availableVersionInfo, url, _) = try await self.checkFirmwareUrlAvailabilityAsync(identifier)
+                        continuation.finish(throwing: PolarErrors.invalidArgument(description: "Missing firmware package URL or firmware API"))
+                        return
                     }
                     firmwareVersionInfo = availableVersionInfo ?? "new version"
                     guard let url = url else {
                         BleLogger.trace("Did not receive url for firmware package, can not update")
-                        continuation.yield(.fwUpdateNotAvailable(details: "Firmware update not available"))
+                        if case .fwUpdateFailed = lookupStatus {
+                            continuation.yield(lookupStatus)
+                        } else {
+                            continuation.yield(.fwUpdateNotAvailable(details: "Firmware update not available"))
+                        }
                         continuation.finish()
                         return
                     }
                     // Fetch firmware package
                     continuation.yield(.fetchingFwUpdatePackage(details: "Fetching firmware package to \(firmwareVersionInfo)"))
-                    let firmwareFiles = try await self.getFirmwareUpdatePackageAsync(firmwareUrl: url)
+                    let firmwareFiles = try await self.getFirmwareUpdatePackageAsync(firmwareUrl: url, fmaApi: fmaApi)
                     guard firmwareFiles.count > 0 else {
                         BleLogger.error("No firmware files available, can not update")
                         continuation.yield(.fwUpdateNotAvailable(details: "Can not update, firmware files were not available"))
@@ -1984,20 +2131,14 @@ extension PolarBleApiImpl: PolarBleApi  {
                     }
                     // Prepare device: factory reset
                     continuation.yield(.preparingDeviceForFwUpdate(details: "Performing factory reset"))
-                    do {
-                        try await self.doFactoryReset(identifier, preservePairingInformation: true)
-                    } catch let error as BleGattException {
-                        if case .gattDisconnected = error { BleLogger.trace("doFactoryReset(preservePairingInformation) gattDisconnected") }
-                        else { throw self.handleError(error) }
-                    }
+                    try await self.doFactoryResetForFirmwareUpdate(identifier)
                     let disconnectedDueRemovedPairing = session?.disconnectedDueRemovedPairing
                     if disconnectedDueRemovedPairing ?? false { try self.connectToDevice(identifier) }
                     // Wait for reconnection after factory reset
                     continuation.yield(.preparingDeviceForFwUpdate(details: "Reconnecting after factory reset"))
-                    try await self.waitDeviceSessionWithPftpToOpen(identifier: identifier, timeoutSeconds: 6*60, waitForDeviceDownSeconds: 10)
                     // Speed up for file transfer by sending sync signal
                     firmwareSyncStarted = true
-                    try await self.sendInitializationAndStartSyncNotifications(identifier: identifier)
+                    try await self.reconnectAndStartSyncWithRetry(identifier: identifier)
                     // Write FW files
                     continuation.yield(.writingFwUpdatePackage(details: "Writing firmware files \(firmwareVersionInfo)"))
                     for try await status in self.writeFirmwareFilesToDeviceAsync(identifier, firmwareFiles: firmwareFiles) {
@@ -2062,7 +2203,7 @@ extension PolarBleApiImpl: PolarBleApi  {
     }
 
     // Returns (availableVersion, firmwareURL, FirmwareUpdateStatus)
-    private func checkFirmwareUrlAvailabilityAsync(_ identifier: String) async throws -> (String?, String?, FirmwareUpdateStatus) {
+    private func checkFirmwareUrlAvailabilityAsync(_ identifier: String, fwApi: FirmwareUpdateApi) async throws -> (String?, String?, FirmwareUpdateStatus) {
         guard let session = try? serviceClientUtils.sessionFtpClientReady(identifier) else {
             return (nil, nil, .fwUpdateFailed(details: "No BleDeviceSession available"))
         }
@@ -2080,7 +2221,6 @@ extension PolarBleApiImpl: PolarBleApi  {
             return (nil, nil, .fwUpdateFailed(details: "Failed to create FirmwareUpdateRequest"))
         }
         return await withCheckedContinuation { cont in
-            let fwApi = FirmwareUpdateApi()
             fwApi.checkFirmwareUpdate(firmwareUpdateRequest: firmwareUpdateRequest) { response in
                 switch response {
                 case .success(let result):
@@ -2092,8 +2232,8 @@ extension PolarBleApiImpl: PolarBleApi  {
         }
     }
 
-    private func getFirmwareUpdatePackageAsync(firmwareUrl: String) async throws -> [(String, Data)] {
-        guard let firmwarePackage = try await FirmwareUpdateApi().getFirmwareUpdatePackage(url: firmwareUrl) else {
+    private func getFirmwareUpdatePackageAsync(firmwareUrl: String, fmaApi: FirmwareUpdateApi?) async throws -> [(String, Data)] {
+        guard let firmwarePackage = try await (fmaApi ?? FirmwareUpdateApi()).getFirmwareUpdatePackage(url: firmwareUrl, resolveAgainstBaseURL: fmaApi != nil) else {
             BleLogger.error("Firmware package download fetch failed")
             return []
         }
@@ -2362,8 +2502,9 @@ extension PolarBleApiImpl: PolarBleApi  {
         var folderPath: String = "/U/0"
         switch dataType {
         case .AUTO_SAMPLE:
+            guard until != nil else { return }
             folderPath = "/U/0/AUTOS"
-            condition = { e in e.contains("^(\\d{8})(/)") || e == "\(entryPattern)/" || e.contains(".BPB") }
+            condition = { $0.range(of: #"\AAUTOS[0-9]{3}\.BPB\z"#, options: .regularExpression) != nil }
         case .SDLOGS:
             folderPath = "/SDLOGS"
             condition = { e in e.contains("^(\\d{8})(/)") || e == "\(entryPattern)/" || e.contains(".SLG") || e.contains(".TXT") }
@@ -2378,9 +2519,8 @@ extension PolarBleApiImpl: PolarBleApi  {
         for try await file in fileUtils.listFiles(identifier: identifier, folderPath: folderPath, condition: condition) {
             switch dataType {
             case .AUTO_SAMPLE:
-                if try await fileUtils.checkAutoSampleFile(identifier: identifier, filePath: file, until: until!) {
+                if let until, try await fileUtils.checkAutoSampleFile(identifier: identifier, filePath: file, until: until) {
                     _ = try await fileUtils.removeSingleFile(identifier: identifier, filePath: file)
-                    deletedFiles.append(file)
                 }
             case .SDLOGS:
                 _ = try await fileUtils.removeSingleFile(identifier: identifier, filePath: file)
@@ -2563,6 +2703,32 @@ extension PolarBleApiImpl: PolarBleApi  {
         return response.payload[0] == 1
     }
     
+    func setSecurityMode(identifier: String, secure: Bool) async throws {
+        logApiCall("setSecurityMode", ("identifier", identifier))
+        let session = try serviceClientUtils.sessionPfcClientReady(identifier)
+        guard let client = session.fetchGattClient(BlePfcClient.PFC_SERVICE) as? BlePfcClient else { throw PolarErrors.serviceNotFound }
+        let command = BlePfcClient.PfcMessage.pfcConfigureSecurityMode
+        let mode: UInt8 = secure ? 1 : 0
+        let response = try await client.sendControlPointCommand(command, value: mode)
+        guard response.responseCode == 0xF0 else {
+            throw PolarErrors.securityModeWriteFailed(reason: .unexpectedResponseCode, statusCode: nil)
+        }
+        guard response.opCode == UInt8(command.rawValue) else {
+            throw PolarErrors.securityModeWriteFailed(reason: .unexpectedOpcode, statusCode: nil)
+        }
+
+        let reason: PolarErrors.SecurityModeWriteFailure
+        switch response.status {
+        case .success: return
+        case .errorNotSupported: throw PolarErrors.operationNotSupported
+        case .errorInvalidParameter: reason = .invalidParameter
+        case .errorOperationFailed: reason = .operationFailed
+        case .errorNotAllowed: reason = .notAllowed
+        case .unknownErrorCode: reason = .unknownStatus
+        }
+        throw PolarErrors.securityModeWriteFailed(reason: reason, statusCode: response.rawStatusCode)
+    }
+
     func setSensorInitiatedSecurityMode(identifier: String, enable: Bool) async throws {
         logApiCall("setSensorInitiatedSecurityMode", ("identifier", identifier))
         let session = try serviceClientUtils.sessionPfcClientReady(identifier)
@@ -2598,6 +2764,30 @@ extension PolarBleApiImpl: PolarBleApi  {
             BleLogger.error("sendInitializationAndStartSyncNotifications: error \(identifier): \(error)")
             throw error
         }
+    }
+
+
+    /// Waits for the device to reconnect after factory reset and starts sync. The link can drop once more
+    /// while the device is still settling after the reset, so a lost connection is retried a few times.
+    func reconnectAndStartSyncWithRetry(identifier: String, maxAttempts: Int = 3, waitForDeviceDownSeconds: Int = 10) async throws {
+        var attempt = 1
+        while true {
+            try await waitDeviceSessionWithPftpToOpen(identifier: identifier, timeoutSeconds: 6*60, waitForDeviceDownSeconds: waitForDeviceDownSeconds)
+            do {
+                try await sendInitializationAndStartSyncNotifications(identifier: identifier)
+                return
+            } catch {
+                guard attempt < maxAttempts, Self.isConnectionLost(error) else { throw error }
+                BleLogger.trace("Connection lost while starting sync for \(identifier), retrying (\(attempt)/\(maxAttempts)): \(error)")
+                attempt += 1
+            }
+        }
+    }
+
+    private static func isConnectionLost(_ error: Error) -> Bool {
+        if case BleGattException.gattDisconnected = error { return true }
+        if case BlePsFtpException.operationCanceled = error { return true }
+        return false
     }
 
 
@@ -2795,9 +2985,63 @@ extension PolarBleApiImpl: PolarBleApi  {
         return calendar.date(from: datecomponents)!
     }
 
-    private func writeFirmwareToDeviceAsync(identifier: String, firmwareFilePath: String, firmwareBytes: Data) -> AsyncThrowingStream<UInt, Error> {
+    /// Factory reset for firmware update; the device dropping the connection during the reset is expected.
+    func doFactoryResetForFirmwareUpdate(_ identifier: String) async throws {
+        let session = try serviceClientUtils.sessionFtpClientReady(identifier)
+        do {
+            try await self.doFactoryReset(identifier, preservePairingInformation: true)
+        } catch let error as BleGattException {
+            if case .gattDisconnected = error { BleLogger.trace("doFactoryReset(preservePairingInformation) gattDisconnected") }
+            else { throw self.handleError(error) }
+        } catch BlePsFtpException.operationCanceled {
+            // H10 drops the connection during factory reset. The cancel can be raised before the session
+            // state changes, so give the state a moment to show the disconnect. Any other cancel is an error.
+            guard try await Self.waitForSessionDisconnected(session) else { throw BlePsFtpException.operationCanceled }
+            BleLogger.trace("doFactoryReset(preservePairingInformation) operationCanceled, device disconnected")
+        }
+    }
+
+    private static func isSessionDisconnected(_ session: BleDeviceSession) -> Bool {
+        return session.state == .sessionClosed || session.state == .sessionClosing || session.state == .sessionOpenPark
+    }
+
+    /// The disconnect error can be raised before the session state is updated, so give the state a moment to catch up.
+    /// Throws CancellationError when the task is cancelled while it waits.
+    static func waitForSessionDisconnected(_ session: BleDeviceSession, timeoutSeconds: Double = 2) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while !isSessionDisconnected(session) && Date() < deadline {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return isSessionDisconnected(session)
+    }
+
+    // On second Try Again the host restarts the operation after 1 second until the device returns another code.
+    static let firmwareTryAgainDelayNanos: UInt64 = 1_000_000_000
+
+    private static func isTryAgain(_ error: Error) -> Bool {
+        return Protocol_PbPFtpError(rawValue: (error as NSError).code) == .tryAgain
+            && (error as NSError).domain.contains("ResponseError")
+    }
+
+    /// Restarts the operation after a tryAgain response until the device returns another result. Stops on task cancellation.
+    static func retryOnTryAgain<T>(description: String, delayNanos: UInt64 = firmwareTryAgainDelayNanos,
+                                   _ operation: () async throws -> T) async throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                return try await operation()
+            } catch {
+                guard isTryAgain(error) else { throw error }
+                attempt += 1
+                BleLogger.trace("\(description) rejected with tryAgain, retry #\(attempt)")
+                try await Task.sleep(nanoseconds: delayNanos)
+            }
+        }
+    }
+
+    func writeFirmwareToDeviceAsync(identifier: String, firmwareFilePath: String, firmwareBytes: Data) -> AsyncThrowingStream<UInt, Error> {
         return AsyncThrowingStream { continuation in
-            Task<Void, Never> {
+            let writeTask = Task<Void, Never> {
                 do {
                     guard let session = try? self.serviceClientUtils.sessionFtpClientReady(identifier) else {
                         continuation.finish(throwing: PolarErrors.deviceNotConnected)
@@ -2808,15 +3052,41 @@ extension PolarBleApiImpl: PolarBleApi  {
                         return
                     }
                     BleLogger.trace("Prepare firmware update for \(firmwareFilePath)")
-                    _ = try await client.query(Protocol_PbPFtpQuery.prepareFirmwareUpdate.rawValue, parameters: nil)
+                    try await Self.retryOnTryAgain(description: "prepare firmware update") {
+                        _ = try await client.query(Protocol_PbPFtpQuery.prepareFirmwareUpdate.rawValue, parameters: nil)
+                    }
                     BleLogger.trace("Start \(firmwareFilePath) write")
                     var builder = Protocol_PbPFtpOperation()
                     builder.command = .put
                     builder.path = firmwareFilePath
                     let proto = try builder.serializedData()
-                    for try await bytesWritten in client.write(proto as NSData, data: InputStream(data: firmwareBytes)) {
-                        BleLogger.trace("Writing firmware update file, bytes written: \(bytesWritten)/\(firmwareBytes.count)")
-                        continuation.yield(bytesWritten)
+                    var totalWritten: UInt = 0
+                    do {
+                        // tryAgain can also interrupt a write that has already made progress; restart it from the beginning.
+                        try await Self.retryOnTryAgain(description: "Firmware write") {
+                            totalWritten = 0
+                            for try await bytesWritten in client.write(proto as NSData, data: InputStream(data: firmwareBytes)) {
+                                totalWritten = bytesWritten
+                                BleLogger.trace("Writing firmware update file, bytes written: \(bytesWritten)/\(firmwareBytes.count)")
+                                continuation.yield(bytesWritten)
+                            }
+                        }
+                    } catch {
+                        // H10 exception: the device installs SYSUPDAT.IMG and drops the link before it sends
+                        // the final PFTP response. Accept this only if all bytes are written and the session
+                        // is closed. The caller then waits for the device to reconnect after the reboot.
+                        var disconnectError = false
+                        if case BleGattException.gattDisconnected = error { disconnectError = true }
+                        if case BlePsFtpException.operationCanceled = error { disconnectError = true }
+                        let isH10 = BlePolarDeviceCapabilitiesUtility.fileSystemType(session.advertisementContent.polarDeviceType) == .h10FileSystem
+                        let sessionDisconnected = try await (disconnectError ? Self.waitForSessionDisconnected(session) : false)
+                        if firmwareFilePath.contains("SYSUPDAT.IMG") && isH10 && disconnectError
+                            && sessionDisconnected && totalWritten >= UInt(firmwareBytes.count) {
+                            BleLogger.trace("SYSUPDAT.IMG fully written, device disconnected to install")
+                            continuation.finish()
+                            return
+                        }
+                        throw error
                     }
                     if firmwareFilePath.contains("SYSUPDAT.IMG") {
                         BleLogger.trace("Firmware file is SYSUPDAT.IMG, waiting for reboot")
@@ -2839,6 +3109,7 @@ extension PolarBleApiImpl: PolarBleApi  {
                     }
                 }
             }
+            continuation.onTermination = { _ in writeTask.cancel() }
         }
     }
 
@@ -3056,6 +3327,12 @@ private extension PolarBleApiImpl {
     static func disconnectInfo(for session: BleDeviceSession) -> PolarBleDisconnectInfo {
         let pendingCommand = session.expectedDeviceCommandIfStillValid()
         let result: PolarBleDisconnectInfo
+        if session.connectionAttemptsExhausted {
+            // Retry budget spent: automatic reconnection stopped; the app may offer a manual connect.
+            result = PolarBleDisconnectInfo(reason: .connectionLost, recoveryAction: PolarBleRecoveryAction.none)
+            BleLogger.trace("Disconnect classified addr=\(session.address) reason=\(result.reason) after \(session.consecutiveConnectFailures) failed attempts, automatic reconnection stopped")
+            return result
+        }
         switch session.error?.bleDisconnectReason {
         case .insufficientEncryption:
             result = PolarBleDisconnectInfo(

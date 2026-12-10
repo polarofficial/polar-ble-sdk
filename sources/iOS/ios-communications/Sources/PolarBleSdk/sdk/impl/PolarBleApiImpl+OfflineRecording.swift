@@ -17,7 +17,7 @@ extension PolarBleApiImpl {
         case .ppg: return try await querySettings(identifier, type: .ppg, recordingType: .offline)
         case .magnetometer: return try await querySettings(identifier, type: .mgn, recordingType: .offline)
         case .gyro: return try await querySettings(identifier, type: .gyro, recordingType: .offline)
-        case .ppi, .hr: throw PolarErrors.operationNotSupported
+        case .ppi, .hr, .derivedMeasurement: throw PolarErrors.operationNotSupported
         case .temperature: return try await querySettings(identifier, type: .temperature, recordingType: .offline)
         case .skinTemperature: return try await querySettings(identifier, type: .skinTemperature, recordingType: .offline)
         case .pressure: return try await querySettings(identifier, type: .pressure, recordingType: .offline)
@@ -35,7 +35,7 @@ extension PolarBleApiImpl {
         case .ppg: return try await queryFullSettings(identifier, type: .ppg, recordingType: .offline)
         case .magnetometer: return try await queryFullSettings(identifier, type: .mgn, recordingType: .offline)
         case .gyro: return try await queryFullSettings(identifier, type: .gyro, recordingType: .offline)
-        case .ppi, .hr, .pressure: throw PolarErrors.operationNotSupported
+        case .ppi, .hr, .pressure, .derivedMeasurement: throw PolarErrors.operationNotSupported
         case .temperature: return try await queryFullSettings(identifier, type: .temperature, recordingType: .offline)
         case .skinTemperature: return try await queryFullSettings(identifier, type: .skinTemperature, recordingType: .offline)
         }
@@ -69,7 +69,6 @@ extension PolarBleApiImpl {
         let status = try await client.readMeasurementStatus()
         var activeOfflineRecordings = [PolarDeviceDataType: Bool]()
         for element in status {
-            guard element.0 != .derivedMeasurement else { continue }
             let polarFeature = try PolarDataUtils.mapToPolarFeature(from: element.0)
             activeOfflineRecordings[polarFeature] = (element.1 == .offline_measurement_active || element.1 == .online_offline_measurement_active)
         }
@@ -80,7 +79,7 @@ extension PolarBleApiImpl {
         logApiCall("listOfflineRecordings", ("identifier", identifier))
         return AsyncThrowingStream { continuation in
             let task = Task {
-                self.apiCallGuard.streamTask("listOfflineRecordings", identifier, continuation) {
+                self.apiCallGuard.streamTask("listOfflineRecordings", identifier, continuation) { continuation in
                     do {
                         let session = try self.serviceClientUtils.sessionFtpClientReady(identifier)
                         guard let client = session.fetchGattClient(BlePsFtpClient.PSFTP_SERVICE) as? BlePsFtpClient else {
@@ -272,7 +271,7 @@ extension PolarBleApiImpl {
     ) -> AsyncThrowingStream<PolarOfflineRecordingResult, Error> {
         logApiCall("getOfflineRecordWithProgress", ("identifier", identifier), ("entry.type", entry.type), ("entry.size", entry.size), ("entry.date", entry.date), ("secret", secret != nil))
         return AsyncThrowingStream { continuation in
-            self.apiCallGuard.streamTask("getOfflineRecordWithProgress", identifier, continuation) {
+            self.apiCallGuard.streamTask("getOfflineRecordWithProgress", identifier, continuation) { continuation in
                 do {
                     let session = try self.serviceClientUtils.sessionFtpClientReady(identifier)
                     guard let client = session.fetchGattClient(BlePsFtpClient.PSFTP_SERVICE) as? BlePsFtpClient else {
@@ -327,7 +326,7 @@ extension PolarBleApiImpl {
 
                     let progressCallback = ProgressCallbackImpl(
                         totalBytes: totalBytes,
-                        continuation: continuation,
+                        continuation: continuation.base,
                         lock: lock
                     )
                     client.progressCallback = progressCallback
@@ -397,7 +396,7 @@ extension PolarBleApiImpl {
     func listSplitOfflineRecordings(_ identifier: String) -> AsyncThrowingStream<PolarOfflineRecordingEntry, Error> {
         logApiCall("listSplitOfflineRecordings", ("identifier", identifier))
         return AsyncThrowingStream { continuation in
-            self.apiCallGuard.streamTask("listSplitOfflineRecordings", identifier, continuation) {
+            self.apiCallGuard.streamTask("listSplitOfflineRecordings", identifier, continuation) { continuation in
                 do {
                     let session = try self.serviceClientUtils.sessionFtpClientReady(identifier)
                     guard let client = session.fetchGattClient(BlePsFtpClient.PSFTP_SERVICE) as? BlePsFtpClient else {

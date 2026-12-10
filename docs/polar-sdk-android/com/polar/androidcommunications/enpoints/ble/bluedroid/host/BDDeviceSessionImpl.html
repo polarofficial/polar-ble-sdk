@@ -108,6 +108,11 @@ var pathtoroot = "../../../../../../../";
                         <dt>All Implemented Interfaces:</dt>
                         <dd>
                             
+                            <code>com.polar.androidcommunications.api.ble.model.gatt.BleConnectionScopedGattTx</code>
+                            
+                            ,
+                            
+                            
                             <code>com.polar.androidcommunications.api.ble.model.gatt.BleGattTxInterface</code>
                             
                             
@@ -118,7 +123,7 @@ var pathtoroot = "../../../../../../../";
                     <pre class="wrap-overflow">
 
 public final class <span class="typeNameLabel"><a href=BDDeviceSessionImpl.html>BDDeviceSessionImpl</a></span>
-extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession</a> implements <a href=../../../../api/ble/model/gatt/BleGattTxInterface.html>BleGattTxInterface</a>
+extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession</a> implements BleConnectionScopedGattTx
                     </pre>
                     <div class="block"></div>
 
@@ -647,9 +652,9 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                         </tr>
                                         
                                         <tr id="i22" class="altColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
+                                            <td class="colFirst"><code><a href=https://developer.android.com/reference/kotlin/java/lang/Long.html>Long</a></code>
                                             </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#resetGatt()>resetGatt</a>() </code>
+                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#connectionToken()>connectionToken</a>() </code>
                                             </th>
                                             <td class="colLast"></td>
                                         </tr>
@@ -657,12 +662,20 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                         <tr id="i23" class="rowColor">
                                             <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
                                             </td>
+                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#resetGatt()>resetGatt</a>() </code>
+                                            </th>
+                                            <td class="colLast"></td>
+                                        </tr>
+                                        
+                                        <tr id="i24" class="altColor">
+                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
+                                            </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#setSessionStates(com.polar.androidcommunications.api.ble.model.BleDeviceSession.DeviceSessionState)>setSessionStates</a>(<a href=../../../../api/ble/model/BleDeviceSession.DeviceSessionState.html>BleDeviceSession.DeviceSessionState</a> sessionState) </code>
                                             </th>
                                             <td class="colLast">Internal use only</td>
                                         </tr>
                                         
-                                        <tr id="i24" class="altColor">
+                                        <tr id="i25" class="rowColor">
                                             <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#reset()>reset</a>() </code>
@@ -670,7 +683,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast"></td>
                                         </tr>
                                         
-                                        <tr id="i25" class="rowColor">
+                                        <tr id="i26" class="altColor">
                                             <td class="colFirst"><code><a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#authenticate()>authenticate</a>() </code>
@@ -678,7 +691,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast">start pairing and optionally bonding procedure with the device</td>
                                         </tr>
                                         
-                                        <tr id="i26" class="altColor">
+                                        <tr id="i27" class="rowColor">
                                             <td class="colFirst"><code><a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#clearGattCache()>clearGattCache</a>() </code>
@@ -686,7 +699,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast"></td>
                                         </tr>
                                         
-                                        <tr id="i27" class="rowColor">
+                                        <tr id="i28" class="altColor">
                                             <td class="colFirst"><code>Deferred&lt;<a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a>&gt;</code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#readRssiValue()>readRssiValue</a>() </code>
@@ -694,7 +707,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast"></td>
                                         </tr>
                                         
-                                        <tr id="i28" class="altColor">
+                                        <tr id="i29" class="rowColor">
                                             <td class="colFirst"><code><a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-triple/index.html>Triple</a>&lt;<a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a>, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a>, <a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a>&gt;</code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#getIndicatesPairingProblem()>getIndicatesPairingProblem</a>() </code>
@@ -702,7 +715,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast">Checks if session indicates pairing problem.</td>
                                         </tr>
                                         
-                                        <tr id="i29" class="rowColor">
+                                        <tr id="i30" class="altColor">
                                             <td class="colFirst"><code><a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#gattClientRequestStopScanning()>gattClientRequestStopScanning</a>() </code>
@@ -710,7 +723,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast">gatt client requests to stop scanning, while there is some heavy attribute operation ongoing</td>
                                         </tr>
                                         
-                                        <tr id="i30" class="altColor">
+                                        <tr id="i31" class="rowColor">
                                             <td class="colFirst"><code><a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#gattClientResumeScanning()>gattClientResumeScanning</a>() </code>
@@ -718,7 +731,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast">gatt client has completed heavy attribute operation, and scanning can continue if needed</td>
                                         </tr>
                                         
-                                        <tr id="i31" class="rowColor">
+                                        <tr id="i32" class="altColor">
                                             <td class="colFirst"><code><a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#transportQueueSize()>transportQueueSize</a>() </code>
@@ -726,18 +739,10 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast"></td>
                                         </tr>
                                         
-                                        <tr id="i32" class="altColor">
+                                        <tr id="i33" class="rowColor">
                                             <td class="colFirst"><code><a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#isCharacteristicWriteInFlight()>isCharacteristicWriteInFlight</a>() </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i33" class="rowColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleDisconnection()>handleDisconnection</a>() </code>
                                             </th>
                                             <td class="colLast"></td>
                                         </tr>
@@ -775,6 +780,14 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                         </tr>
                                         
                                         <tr id="i38" class="altColor">
+                                            <td class="colFirst"><code><a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
+                                            </td>
+                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#setCharacteristicNotify(java.util.UUID,java.util.UUID,java.lang.Boolean,java.lang.Long,kotlinx.coroutines.Job,kotlin.jvm.functions.Function0)>setCharacteristicNotify</a>(<a href=https://developer.android.com/reference/kotlin/java/util/UUID.html>UUID</a> serviceUuid, <a href=https://developer.android.com/reference/kotlin/java/util/UUID.html>UUID</a> characteristicUuid, <a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a> enable, <a href=https://developer.android.com/reference/kotlin/java/lang/Long.html>Long</a> connectionToken, Job retryJob, Function0&lt;<a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a>&gt; retryDiscarded) </code>
+                                            </th>
+                                            <td class="colLast"></td>
+                                        </tr>
+                                        
+                                        <tr id="i39" class="rowColor">
                                             <td class="colFirst"><code>Deferred&lt;<a href=https://developer.android.com/reference/kotlin/java/util/List.html>List</a>&lt;<a href=https://developer.android.com/reference/kotlin/java/util/UUID.html>UUID</a>&gt;&gt;</code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#monitorServicesDiscovered(java.lang.Boolean)>monitorServicesDiscovered</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a> checkConnection) </code>
@@ -782,7 +795,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast">Monitor services discovered — suspends until services are discovered or disconnection occurs.</td>
                                         </tr>
                                         
-                                        <tr id="i39" class="rowColor">
+                                        <tr id="i40" class="altColor">
                                             <td class="colFirst"><code><a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#isConnected()>isConnected</a>() </code>
@@ -790,71 +803,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast"></td>
                                         </tr>
                                         
-                                        <tr id="i40" class="altColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleServicesDiscovered()>handleServicesDiscovered</a>() </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
                                         <tr id="i41" class="rowColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleCharacteristicWrite(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,java.lang.Integer)>handleCharacteristicWrite</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattService.html>BluetoothGattService</a> service, <a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattCharacteristic.html>BluetoothGattCharacteristic</a> characteristic, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status) </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i42" class="altColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleCharacteristicRead(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray,java.lang.Integer)>handleCharacteristicRead</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattService.html>BluetoothGattService</a> service, <a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattCharacteristic.html>BluetoothGattCharacteristic</a> characteristic, <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-byte-array/index.html>ByteArray</a> value, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status) </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i43" class="rowColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleCharacteristicValueUpdated(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray)>handleCharacteristicValueUpdated</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattService.html>BluetoothGattService</a> service, <a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattCharacteristic.html>BluetoothGattCharacteristic</a> characteristic, <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-byte-array/index.html>ByteArray</a> value) </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i44" class="altColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleDescriptorRead(android.bluetooth.BluetoothGattDescriptor,kotlin.ByteArray,java.lang.Integer)>handleDescriptorRead</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattDescriptor.html>BluetoothGattDescriptor</a> descriptor, <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-byte-array/index.html>ByteArray</a> value, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status) </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i45" class="rowColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleDescriptorWrite(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray,java.lang.Integer)>handleDescriptorWrite</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattService.html>BluetoothGattService</a> service, <a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattCharacteristic.html>BluetoothGattCharacteristic</a> characteristic, <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-byte-array/index.html>ByteArray</a> value, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status) </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i46" class="altColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleMtuChanged(java.lang.Integer,java.lang.Integer)>handleMtuChanged</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> mtu, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status) </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i47" class="rowColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleAuthenticationComplete()>handleAuthenticationComplete</a>() </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i48" class="altColor">
                                             <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#processNextAttributeOperation(java.lang.Boolean)>processNextAttributeOperation</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a> remove) </code>
@@ -862,15 +811,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast"></td>
                                         </tr>
                                         
-                                        <tr id="i49" class="rowColor">
-                                            <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
-                                            </td>
-                                            <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#handleRssiRead(java.lang.Integer,java.lang.Integer)>handleRssiRead</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> rssi, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status) </code>
-                                            </th>
-                                            <td class="colLast"></td>
-                                        </tr>
-                                        
-                                        <tr id="i50" class="altColor">
+                                        <tr id="i42" class="altColor">
                                             <td class="colFirst"><code>final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#resetDirectConnect()>resetDirectConnect</a>() </code>
@@ -878,7 +819,7 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                             <td class="colLast"></td>
                                         </tr>
                                         
-                                        <tr id="i51" class="rowColor">
+                                        <tr id="i43" class="rowColor">
                                             <td class="colFirst"><code>final <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a></code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceSessionImpl.html#incrementDirectConnectRetryCount()>incrementDirectConnectRetryCount</a>() </code>
@@ -1454,6 +1395,29 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                     </li>
                                 </ul>
                                 
+                                <a id="connectionToken()">
+                                    <!--   -->
+                                </a>
+                                <ul class=
+                                              "blockList"
+                                          >
+                                    <li class="blockList">
+                                        <h4>connectionToken</h4>
+                                        <pre class="methodSignature"> <a href=https://developer.android.com/reference/kotlin/java/lang/Long.html>Long</a> <a href=BDDeviceSessionImpl.html#connectionToken()>connectionToken</a>()</pre>
+                                        <div class="block"></div>
+
+                                        <dl>
+
+                                        
+
+                                        
+
+                                        
+
+                                        </dl>
+                                    </li>
+                                </ul>
+                                
                                 <a id="resetGatt()">
                                     <!--   -->
                                 </a>
@@ -1732,29 +1696,6 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                     </li>
                                 </ul>
                                 
-                                <a id="handleDisconnection()">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleDisconnection</h4>
-                                        <pre class="methodSignature"> final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleDisconnection()>handleDisconnection</a>()</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
                                 <a id="transmitMessages(java.util.UUID,java.util.UUID,java.util.List,java.lang.Boolean)">
                                     <!--   -->
                                 </a>
@@ -1847,6 +1788,48 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                     </li>
                                 </ul>
                                 
+                                <a id="setCharacteristicNotify(java.util.UUID,java.util.UUID,java.lang.Boolean,java.lang.Long,kotlinx.coroutines.Job,kotlin.jvm.functions.Function0)">
+                                    <!--   -->
+                                </a>
+                                <ul class=
+                                              "blockList"
+                                          >
+                                    <li class="blockList">
+                                        <h4>setCharacteristicNotify</h4>
+                                        <pre class="methodSignature"> <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#setCharacteristicNotify(java.util.UUID,java.util.UUID,java.lang.Boolean,java.lang.Long,kotlinx.coroutines.Job,kotlin.jvm.functions.Function0)>setCharacteristicNotify</a>(<a href=https://developer.android.com/reference/kotlin/java/util/UUID.html>UUID</a> serviceUuid, <a href=https://developer.android.com/reference/kotlin/java/util/UUID.html>UUID</a> characteristicUuid, <a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a> enable, <a href=https://developer.android.com/reference/kotlin/java/lang/Long.html>Long</a> connectionToken, Job retryJob, Function0&lt;<a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a>&gt; retryDiscarded)</pre>
+                                        <div class="block"></div>
+
+                                        <dl>
+
+                                        
+                                            <dt><span class="paramLabel">Parameters:</span></dt>
+                                            
+                                            
+                                            
+                                            
+                                            
+                                            
+                                            
+                                            
+                                            
+                                            
+                                            <dd><code>retryJob</code> - standalone signal Job without children; cancelling it abandons a pending authentication retry of this request.</dd>
+                                            
+                                            
+                                            
+                                            <dd><code>retryDiscarded</code> - called when an authentication retry of this request is abandoned</dd>
+                                            
+                                            
+                                        
+
+                                        
+
+                                        
+
+                                        </dl>
+                                    </li>
+                                </ul>
+                                
                                 <a id="monitorServicesDiscovered(java.lang.Boolean)">
                                     <!--   -->
                                 </a>
@@ -1893,190 +1876,6 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                     </li>
                                 </ul>
                                 
-                                <a id="handleServicesDiscovered()">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleServicesDiscovered</h4>
-                                        <pre class="methodSignature"> final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleServicesDiscovered()>handleServicesDiscovered</a>()</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
-                                <a id="handleCharacteristicWrite(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,java.lang.Integer)">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleCharacteristicWrite</h4>
-                                        <pre class="methodSignature">@<a href=https://developer.android.com/reference/kotlin/androidx/annotation/RequiresPermission.html>RequiresPermission</a>(value = &quot;android.permission.BLUETOOTH_CONNECT&quot;) final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleCharacteristicWrite(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,java.lang.Integer)>handleCharacteristicWrite</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattService.html>BluetoothGattService</a> service, <a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattCharacteristic.html>BluetoothGattCharacteristic</a> characteristic, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status)</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
-                                <a id="handleCharacteristicRead(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray,java.lang.Integer)">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleCharacteristicRead</h4>
-                                        <pre class="methodSignature">@<a href=https://developer.android.com/reference/kotlin/androidx/annotation/RequiresPermission.html>RequiresPermission</a>(value = &quot;android.permission.BLUETOOTH_CONNECT&quot;) final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleCharacteristicRead(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray,java.lang.Integer)>handleCharacteristicRead</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattService.html>BluetoothGattService</a> service, <a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattCharacteristic.html>BluetoothGattCharacteristic</a> characteristic, <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-byte-array/index.html>ByteArray</a> value, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status)</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
-                                <a id="handleCharacteristicValueUpdated(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray)">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleCharacteristicValueUpdated</h4>
-                                        <pre class="methodSignature"> final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleCharacteristicValueUpdated(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray)>handleCharacteristicValueUpdated</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattService.html>BluetoothGattService</a> service, <a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattCharacteristic.html>BluetoothGattCharacteristic</a> characteristic, <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-byte-array/index.html>ByteArray</a> value)</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
-                                <a id="handleDescriptorRead(android.bluetooth.BluetoothGattDescriptor,kotlin.ByteArray,java.lang.Integer)">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleDescriptorRead</h4>
-                                        <pre class="methodSignature"> final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleDescriptorRead(android.bluetooth.BluetoothGattDescriptor,kotlin.ByteArray,java.lang.Integer)>handleDescriptorRead</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattDescriptor.html>BluetoothGattDescriptor</a> descriptor, <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-byte-array/index.html>ByteArray</a> value, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status)</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
-                                <a id="handleDescriptorWrite(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray,java.lang.Integer)">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleDescriptorWrite</h4>
-                                        <pre class="methodSignature">@<a href=https://developer.android.com/reference/kotlin/androidx/annotation/RequiresPermission.html>RequiresPermission</a>(value = &quot;android.permission.BLUETOOTH_CONNECT&quot;) final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleDescriptorWrite(android.bluetooth.BluetoothGattService,android.bluetooth.BluetoothGattCharacteristic,kotlin.ByteArray,java.lang.Integer)>handleDescriptorWrite</a>(<a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattService.html>BluetoothGattService</a> service, <a href=https://developer.android.com/reference/kotlin/android/bluetooth/BluetoothGattCharacteristic.html>BluetoothGattCharacteristic</a> characteristic, <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-byte-array/index.html>ByteArray</a> value, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status)</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
-                                <a id="handleMtuChanged(java.lang.Integer,java.lang.Integer)">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleMtuChanged</h4>
-                                        <pre class="methodSignature"> final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleMtuChanged(java.lang.Integer,java.lang.Integer)>handleMtuChanged</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> mtu, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status)</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
-                                <a id="handleAuthenticationComplete()">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleAuthenticationComplete</h4>
-                                        <pre class="methodSignature"> final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleAuthenticationComplete()>handleAuthenticationComplete</a>()</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
                                 <a id="processNextAttributeOperation(java.lang.Boolean)">
                                     <!--   -->
                                 </a>
@@ -2086,29 +1885,6 @@ extends <a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession
                                     <li class="blockList">
                                         <h4>processNextAttributeOperation</h4>
                                         <pre class="methodSignature"> final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#processNextAttributeOperation(java.lang.Boolean)>processNextAttributeOperation</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a> remove)</pre>
-                                        <div class="block"></div>
-
-                                        <dl>
-
-                                        
-
-                                        
-
-                                        
-
-                                        </dl>
-                                    </li>
-                                </ul>
-                                
-                                <a id="handleRssiRead(java.lang.Integer,java.lang.Integer)">
-                                    <!--   -->
-                                </a>
-                                <ul class=
-                                              "blockList"
-                                          >
-                                    <li class="blockList">
-                                        <h4>handleRssiRead</h4>
-                                        <pre class="methodSignature"> final <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=BDDeviceSessionImpl.html#handleRssiRead(java.lang.Integer,java.lang.Integer)>handleRssiRead</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> rssi, <a href=https://developer.android.com/reference/kotlin/java/lang/Integer.html>Integer</a> status)</pre>
                                         <div class="block"></div>
 
                                         <dl>

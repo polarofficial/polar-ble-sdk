@@ -15,8 +15,13 @@ import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpU
 import com.polar.androidcommunications.api.ble.model.polar.BlePolarDeviceCapabilitiesUtility
 import com.polar.androidcommunications.enpoints.ble.bluedroid.host.BDScanCallback
 import com.polar.sdk.api.PolarBleApi
+import com.polar.sdk.api.PolarBleSdkOptions
+import com.polar.sdk.api.PolarBleApiDefaultImpl
+import com.polar.androidcommunications.api.ble.exceptions.BleDisconnected
 import com.polar.sdk.api.errors.PolarBleSdkInstanceException
 import com.polar.sdk.api.errors.PolarOperationNotSupported
+import com.polar.sdk.api.errors.PolarSecurityModeException
+import com.polar.sdk.api.errors.PolarSecurityModeException.Reason
 import com.polar.sdk.api.errors.PolarServiceNotAvailable
 import com.polar.sdk.api.model.CheckFirmwareUpdateStatus
 import com.polar.sdk.api.model.FirmwareUpdateStatus
@@ -41,8 +46,14 @@ import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert
 import org.junit.Before
@@ -87,6 +98,9 @@ import fi.polar.remote.representation.protobuf.UserDeviceSettings.PbUserDeviceSe
 import fi.polar.remote.representation.protobuf.UserIds
 import io.mockk.verify
 import io.mockk.coVerify
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.Retrofit
 import com.polar.sdk.impl.utils.PolarFileUtils
@@ -105,6 +119,10 @@ import com.polar.sdk.api.errors.PolarBleSdkInternalException
 import com.polar.sdk.api.errors.PolarSdkConcurrentApiCallException
 
 class BDBleApiImplTest {
+
+    private companion object {
+        const val HR_DEVICE_ID = "E123456F"
+    }
 
     private lateinit var context: Context
 
@@ -137,6 +155,214 @@ class BDBleApiImplTest {
         every { context.getSystemService(Context.BLUETOOTH_SERVICE) } returns bluetoothManager
         every { context.registerReceiver(any(), any<IntentFilter>()) } returns null
     }
+
+    @Test
+    fun `getInstance copies options and rejects conflicting options`() {
+        // Arrange
+        val features = setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR)
+        val options = PolarBleSdkOptions().apply { automaticallySubscribeToHrNotifications = false }
+        val api = BDBleApiImpl.getInstance(context, features, options)
+
+        // Act
+        options.automaticallySubscribeToHrNotifications = true
+        val sameOptions = PolarBleSdkOptions().apply { automaticallySubscribeToHrNotifications = false }
+
+        // Assert
+        Assert.assertSame(api, BDBleApiImpl.getInstance(context, features, sameOptions))
+        Assert.assertThrows(PolarBleSdkInstanceException::class.java) {
+            BDBleApiImpl.getInstance(context, features, options)
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `setupDevice does not automatically observe HR when opted out`() = runBlocking {
+        // Arrange
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val options = PolarBleSdkOptions().apply { automaticallySubscribeToHrNotifications = false }
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR), options)
+        val session = mockk<BleDeviceSession>(relaxed = true)
+        val hrClient = mockk<BleHrClient>(relaxed = true)
+        val disabled = CompletableDeferred<Unit>()
+        every { session.polarDeviceId } returns "E123456F"
+        every { session.address } returns "01:02:03:04:05:06"
+        every { session.fetchClient(HR_SERVICE) } returns hrClient
+        every { session.monitorServicesDiscovered(any()) } returns CompletableDeferred(listOf(HR_SERVICE))
+        coEvery { hrClient.disableHrNotificationsIfIdle() } coAnswers { disabled.complete(Unit); Unit }
+        coEvery { hrClient.clientReady(any()) } just runs
+
+        try {
+            // Act
+            val setup = BDBleApiImpl::class.java.getDeclaredMethod("setupDevice", BleDeviceSession::class.java)
+            setup.isAccessible = true
+            setup.invoke(api, session)
+            withTimeout(5_000) { disabled.await() }
+
+            // Assert
+            verify(exactly = 0) { hrClient.observeHrNotifications(any()) }
+        } finally {
+            api.shutDown()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `defaultImplementation with options returns the options instance`() {
+        // Arrange
+        val features = setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR)
+        val options = PolarBleSdkOptions().apply { automaticallySubscribeToHrNotifications = false }
+
+        // Act
+        val api = PolarBleApiDefaultImpl.defaultImplementation(context, features, options)
+
+        // Assert
+        Assert.assertSame(api, BDBleApiImpl.getInstance(context, features, options))
+        Assert.assertThrows(PolarBleSdkInstanceException::class.java) {
+            PolarBleApiDefaultImpl.defaultImplementation(context, features)
+        }
+    }
+
+    @Test
+    fun `startHrStreaming uses automatic notifications by default`() = runTest {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR))
+        val hrClient = mockHrClientConnection(HR_DEVICE_ID)
+        every { hrClient.observeHrNotifications(true) } returns flowOf(hrNotification(72))
+
+        try {
+            // Act
+            val samples = api.startHrStreaming(HR_DEVICE_ID).toList()
+
+            // Assert
+            Assert.assertEquals(72, samples.single().samples.single().hr)
+            verify(exactly = 0) { hrClient.observeHrNotificationsOnDemand() }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `startHrStreaming uses on-demand notifications when automatic HR is disabled`() = runTest {
+        // Arrange
+        val options = PolarBleSdkOptions().apply { automaticallySubscribeToHrNotifications = false }
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR), options)
+        val hrClient = mockHrClientConnection(HR_DEVICE_ID)
+        every { hrClient.observeHrNotificationsOnDemand() } returns flowOf(hrNotification(64))
+
+        try {
+            // Act
+            val samples = api.startHrStreaming(HR_DEVICE_ID).toList()
+
+            // Assert
+            Assert.assertEquals(64, samples.single().samples.single().hr)
+            verify(exactly = 0) { hrClient.observeHrNotifications(any()) }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `stopHrStreaming stops automatic notifications by default`() = runTest {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR))
+        val hrClient = mockHrClientConnection(HR_DEVICE_ID)
+        every { hrClient.stopObserveHrNotifications(true) } returns Result.success(Unit)
+
+        try {
+            // Act
+            api.stopHrStreaming(HR_DEVICE_ID)
+
+            // Assert
+            verify(exactly = 1) { hrClient.stopObserveHrNotifications(true) }
+            coVerify(exactly = 0) { hrClient.stopHrNotificationsOnDemand() }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `stopHrStreaming stops on-demand notifications when automatic HR is disabled`() = runTest {
+        // Arrange
+        val options = PolarBleSdkOptions().apply { automaticallySubscribeToHrNotifications = false }
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR), options)
+        val hrClient = mockHrClientConnection(HR_DEVICE_ID)
+        coEvery { hrClient.stopHrNotificationsOnDemand() } just runs
+
+        try {
+            // Act
+            api.stopHrStreaming(HR_DEVICE_ID)
+
+            // Assert
+            coVerify(exactly = 1) { hrClient.stopHrNotificationsOnDemand() }
+            verify(exactly = 0) { hrClient.stopObserveHrNotifications(any()) }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `setupDevice keeps other services running when HR disable fails`() {
+        assertOtherServicesRunWhenHrDisableThrows(BleDisconnected())
+    }
+
+    @Test
+    fun `setupDevice keeps other services running when HR disable is cancelled`() {
+        assertOtherServicesRunWhenHrDisableThrows(CancellationException("HR disable cancelled"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun assertOtherServicesRunWhenHrDisableThrows(error: Throwable) = runBlocking {
+        // Arrange
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val options = PolarBleSdkOptions().apply { automaticallySubscribeToHrNotifications = false }
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR), options)
+        val callback = mockk<PolarBleApiCallbackProvider>(relaxed = true)
+        api.setApiCallback(callback)
+        val session = mockk<BleDeviceSession>(relaxed = true)
+        val hrClient = mockk<BleHrClient>(relaxed = true)
+        val battClient = mockk<BleBattClient>(relaxed = true)
+        val disableFailed = CompletableDeferred<Unit>()
+        val levelReceived = CompletableDeferred<Unit>()
+        every { session.polarDeviceId } returns HR_DEVICE_ID
+        every { session.address } returns "01:02:03:04:05:06"
+        every { session.fetchClient(HR_SERVICE) } returns hrClient
+        every { session.fetchClient(BATTERY_SERVICE) } returns battClient
+        every { session.monitorServicesDiscovered(any()) } returns CompletableDeferred(listOf(HR_SERVICE, BATTERY_SERVICE))
+        coEvery { hrClient.disableHrNotificationsIfIdle() } coAnswers { disableFailed.complete(Unit); throw error }
+        every { battClient.monitorBatteryStatus(true) } returns flow { disableFailed.await(); emit(80) }
+        every { battClient.monitorChargingStatus(true) } returns emptyFlow()
+        every { battClient.monitorPowerSourcesState(true) } returns emptyFlow()
+        every { callback.batteryLevelReceived(HR_DEVICE_ID, 80) } answers { levelReceived.complete(Unit); Unit }
+
+        try {
+            // Act
+            val setup = BDBleApiImpl::class.java.getDeclaredMethod("setupDevice", BleDeviceSession::class.java)
+            setup.isAccessible = true
+            setup.invoke(api, session)
+            withTimeout(5_000) { levelReceived.await() }
+
+            // Assert
+            coVerify(exactly = 1) { hrClient.disableHrNotificationsIfIdle() }
+            verify(exactly = 1) { callback.batteryLevelReceived(HR_DEVICE_ID, 80) }
+        } finally {
+            api.shutDown()
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun mockHrClientConnection(deviceId: String): BleHrClient {
+        val client = mockk<BleHrClient>()
+        val session = mockk<BleDeviceSession>()
+        every { session.fetchClient(HR_SERVICE) } returns client
+        mockkObject(PolarServiceClientUtils)
+        every { PolarServiceClientUtils.sessionServiceReady(deviceId, HR_SERVICE, any()) } returns session
+        return client
+    }
+
+    private fun hrNotification(hr: Int) = BleHrClient.HrNotificationData(
+        hr, sensorContact = true, energy = 0, rrs = emptyList(), rrsMs = emptyList(),
+        sensorContactSupported = true, rrPresent = false
+    )
 
     @Test
     fun `concurrent guarded suspend call throws concurrent api exception`() = runTest {
@@ -399,6 +625,38 @@ class BDBleApiImplTest {
         verify(exactly = 1) { listener.openSessionDirect(target) }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `setupDevice delivers each automatic HR notification once`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        try {
+            // Arrange
+            val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR))
+            api.javaClass.getDeclaredField("apiScope").also { it.isAccessible = true }.set(api, this)
+            val callback = mockk<PolarBleApiCallbackProvider>(relaxed = true)
+            api.setApiCallback(callback)
+            val hrClient = mockk<BleHrClient>(relaxed = true)
+            every { hrClient.observeHrNotifications(any()) } returns flowOf(hrNotification(60))
+            coEvery { hrClient.clientReady(any()) } just runs
+            val session = mockConnectionSession("12345678", "AA:BB:CC:00:00:01")
+            every { session.sessionState } returns BleDeviceSession.DeviceSessionState.SESSION_OPEN
+            every { session.fetchClient(HR_SERVICE) } returns hrClient
+            every { session.monitorServicesDiscovered(any()) } returns CompletableDeferred(listOf(HR_SERVICE))
+
+            // Act
+            BDBleApiImpl::class.java.getDeclaredMethod("setupDevice", BleDeviceSession::class.java)
+                .also { it.isAccessible = true }
+                .invoke(api, session)
+            testScheduler.advanceUntilIdle()
+
+            // Assert
+            verify(exactly = 1) { hrClient.observeHrNotifications(any()) }
+            verify(exactly = 1) { callback.hrNotificationReceived("12345678", any()) }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     private fun mockConnectionListener(): Pair<BDBleApiImpl, BleDeviceListener> {
         val api = BDBleApiImpl.getInstance(context, emptySet())
         val listener = mockk<BleDeviceListener>(relaxed = true)
@@ -415,6 +673,35 @@ class BDBleApiImplTest {
         every { session.address } returns address
         every { session.sessionState } returns BleDeviceSession.DeviceSessionState.SESSION_CLOSED
         return session
+    }
+
+    @Test
+    fun `searchForDevice uses nearby results and applies the requested name prefix`() = runTest {
+        val (api, listener) = mockConnectionListener()
+        val target = mockConnectionSession("12345678", "AA:BB:CC:00:00:01")
+        every { target.sessionState } returns BleDeviceSession.DeviceSessionState.SESSION_OPENING
+        val custom = mockConnectionSession("87654321", "AA:BB:CC:00:00:02")
+        custom.advertisementContent.apply {
+            advertisementDeviceNamePrefix = "Custom"
+            processName("Custom 360 87654321")
+        }
+        every { listener.searchForNearbyDevices() } returns flowOf(target, custom)
+
+        Assert.assertEquals(listOf("12345678", "87654321"), api.searchForDevice().toList().map { it.deviceId })
+        Assert.assertEquals(listOf("12345678"), api.searchForDevice("Polar 360").toList().map { it.deviceId })
+        Assert.assertTrue(api.searchForDevice("Polar H10").toList().isEmpty())
+        verify(exactly = 0) { listener.search(any()) }
+    }
+
+    @Test
+    fun `searchForDevice with the default listener fallback does not fetch known devices`() = runTest {
+        val (api, listener) = mockConnectionListener()
+        val target = mockConnectionSession("12345678", "AA:BB:CC:00:00:01")
+        every { listener.searchForNearbyDevices() } answers { callOriginal() }
+        every { listener.search(false) } returns flowOf(target)
+
+        Assert.assertEquals(listOf("12345678"), api.searchForDevice().toList().map { it.deviceId })
+        verify(exactly = 0) { listener.search(true) }
     }
 
     private fun mockPfcConnection(deviceId: String): Pair<BlePfcClient, BleDeviceSession> {
@@ -1211,6 +1498,328 @@ class BDBleApiImplTest {
         }
     }
 
+    @Test
+    fun `firmware cleanup marks sync incomplete and terminates`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockPsFtpConnection(deviceId)
+        val notifications = mutableListOf<Int>()
+        val parameters = mutableListOf<ByteArray>()
+        coEvery { client.sendNotification(any(), any()) } answers {
+            notifications.add(firstArg())
+            secondArg<ByteArray?>()?.let { parameters.add(it) }
+        }
+        try {
+            api.cleanupFirmwareUpdateSession(deviceId)
+            Assert.assertEquals(listOf(
+                PftpNotification.PbPFtpHostToDevNotification.STOP_SYNC_VALUE,
+                PftpNotification.PbPFtpHostToDevNotification.TERMINATE_SESSION_VALUE
+            ), notifications)
+            val stopSync = PftpNotification.PbPFtpStopSyncParams.parseFrom(parameters.single())
+            Assert.assertTrue(stopSync.hasCompleted())
+            Assert.assertFalse(stopSync.completed)
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `firmware cleanup attempts termination even if stop sync fails`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockPsFtpConnection(deviceId)
+        coEvery { client.sendNotification(any(), any()) } throws RuntimeException("cleanup failed")
+        try {
+            api.cleanupFirmwareUpdateSession(deviceId)
+            coVerify(exactly = 1) { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.STOP_SYNC_VALUE, any()) }
+            coVerify(exactly = 1) { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.TERMINATE_SESSION_VALUE, null) }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `firmware cleanup tolerates unavailable session`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        mockkObject(PolarServiceClientUtils)
+        every { PolarServiceClientUtils.sessionPsFtpClientReady(deviceId, any()) } throws PolarServiceNotAvailable()
+        try {
+            api.cleanupFirmwareUpdateSession(deviceId)
+            verify(exactly = 1) { PolarServiceClientUtils.sessionPsFtpClientReady(deviceId, any()) }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `updateFirmware reports restored backup when finalization fails`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val deviceType = "Ignite3"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockFirmwareConnection(deviceId, deviceType)
+        initCapabilityForFirmwareTest(deviceType, BlePolarDeviceCapabilitiesUtility.FileSystemType.POLAR_FILE_SYSTEM_V2, false)
+        val tmpFile = File.createTempFile("fw_restored_", ".zip").also {
+            it.writeBytes(createFirmwareZip("firmware.bin" to byteArrayOf(1, 2, 3)))
+        }
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.query(PftpRequest.PbPFtpQuery.SET_LOCAL_TIME_VALUE, any()) } throws RuntimeException("time failed")
+        coEvery { client.sendNotification(any(), any()) } just runs
+        every { client.write(any(), any()) } returns flowOf(3L)
+        mockkConstructor(PolarBackupManager::class)
+        coEvery { anyConstructed<PolarBackupManager>().backupDevice() } returns listOf(
+            PolarBackupManager.BackupFileData(byteArrayOf(1), "/U/0/", "USERID.BPB")
+        )
+        coEvery { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) } just runs
+        try {
+            val failure = api.updateFirmware(deviceId, "file://${tmpFile.absolutePath}").toList().last() as FirmwareUpdateStatus.FwUpdateFailed
+            Assert.assertTrue(failure.details.contains("backup restored"))
+            Assert.assertFalse(failure.details.contains("backup not restored"))
+            Assert.assertTrue(failure.details.contains("time failed"))
+            coVerify(exactly = 1) { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) }
+        } finally {
+            tmpFile.delete()
+            unmockkObject(PolarServiceClientUtils)
+            unmockkConstructor(PolarBackupManager::class)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    private fun assertFirmwareRecovery(cancelRecovery: Boolean) = runBlocking {
+        val deviceId = "A1B2C3D4"
+        val deviceType = "Ignite3"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockFirmwareConnection(deviceId, deviceType)
+        initCapabilityForFirmwareTest(deviceType, BlePolarDeviceCapabilitiesUtility.FileSystemType.POLAR_FILE_SYSTEM_V2, false)
+        val tmpFile = File.createTempFile("fw_recovery_", ".zip").also {
+            it.writeBytes(createFirmwareZip("firmware.bin" to byteArrayOf(1, 2, 3)))
+        }
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.sendNotification(any(), any()) } just runs
+        every { client.write(any(), any()) } returns flow { throw IllegalStateException("write failed") }
+        mockkConstructor(PolarBackupManager::class)
+        coEvery { anyConstructed<PolarBackupManager>().backupDevice() } returns listOf(
+            PolarBackupManager.BackupFileData(byteArrayOf(1), "/U/0/", "USERID.BPB")
+        )
+        if (cancelRecovery) {
+            coEvery { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) } throws CancellationException("cancel recovery")
+        } else {
+            coEvery { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) } just runs
+        }
+        try {
+            if (cancelRecovery) {
+                Assert.assertThrows(CancellationException::class.java) {
+                    runBlocking { api.updateFirmware(deviceId, "file://${tmpFile.absolutePath}").toList() }
+                }
+            } else {
+                val failure = api.updateFirmware(deviceId, "file://${tmpFile.absolutePath}").toList().last() as FirmwareUpdateStatus.FwUpdateFailed
+                Assert.assertTrue(failure.details.contains("backup restored"))
+                Assert.assertTrue(failure.details.contains("write failed"))
+            }
+            coVerify(exactly = 1) { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) }
+            coVerify { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.TERMINATE_SESSION_VALUE, null) }
+        } finally {
+            tmpFile.delete()
+            unmockkObject(PolarServiceClientUtils)
+            unmockkConstructor(PolarBackupManager::class)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    @Test
+    fun `updateFirmware reports successful recovery after write failure`() = assertFirmwareRecovery(false)
+
+    @Test
+    fun `updateFirmware propagates recovery cancellation and cleans up`() = assertFirmwareRecovery(true)
+
+    private fun assertMultiConnectionRestored(failRestore: Boolean) = runBlocking {
+        val deviceId = "A1B2C3D4"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, session) = mockFirmwareConnection(deviceId, "H10")
+        initCapabilityForFirmwareTest("H10", BlePolarDeviceCapabilitiesUtility.FileSystemType.H10_FILE_SYSTEM, true)
+        val pfc = mockk<BlePfcClient>()
+        every { session.fetchClient(PFC_SERVICE) } returns pfc
+        every { PolarServiceClientUtils.sessionPsPfcClientReady(deviceId, any()) } returns session
+        val request = BlePfcClient.PfcMessage.PFC_REQUEST_MULTI_CONNECTION_SETTING
+        val configure = BlePfcClient.PfcMessage.PFC_CONFIGURE_MULTI_CONNECTION_SETTING
+        coEvery { pfc.sendControlPointCommand(request, null as ByteArray?) } returns
+            BlePfcClient.PfcResponse(byteArrayOf(2, request.numVal.toByte(), 1, 1))
+        coEvery { pfc.sendControlPointCommand(configure, any<Int>()) } answers {
+            if (secondArg<Int>() == 1 && failRestore) throw IllegalStateException("restore mode failed")
+            BlePfcClient.PfcResponse(byteArrayOf(2, configure.numVal.toByte(), 1))
+        }
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.sendNotification(any(), any()) } just runs
+        try {
+            val failure = api.updateFirmware(deviceId, "file:///nonexistent-firmware-test.zip").toList().last() as FirmwareUpdateStatus.FwUpdateFailed
+            Assert.assertTrue(failure.details.contains("error"))
+            coVerify(exactly = 1) { pfc.sendControlPointCommand(configure, 0) }
+            coVerify(exactly = 1) { pfc.sendControlPointCommand(configure, 1) }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    @Test
+    fun `updateFirmware restores multi connection after failure`() = assertMultiConnectionRestored(false)
+
+    @Test
+    fun `updateFirmware preserves failure when restoring multi connection fails`() = assertMultiConnectionRestored(true)
+
+    @Test
+    fun `updateFirmware propagates cancellation reading multi connection mode`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockFirmwareConnection(deviceId, "H10")
+        initCapabilityForFirmwareTest("H10", BlePolarDeviceCapabilitiesUtility.FileSystemType.H10_FILE_SYSTEM, true)
+        every { PolarServiceClientUtils.sessionPsPfcClientReady(deviceId, any()) } throws CancellationException("cancel mode")
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.sendNotification(any(), any()) } just runs
+        try {
+            Assert.assertThrows(CancellationException::class.java) {
+                runBlocking { api.updateFirmware(deviceId, "file:///unused.zip").toList() }
+            }
+            coVerify { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.TERMINATE_SESSION_VALUE, null) }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    @Test
+    fun `updateFirmware checks availability for blank url`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockFirmwareConnection(deviceId, "H10")
+        initCapabilityForFirmwareTest("H10", BlePolarDeviceCapabilitiesUtility.FileSystemType.H10_FILE_SYSTEM, true)
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.sendNotification(any(), any()) } just runs
+        val firmwareInfo = Device.PbDeviceInfo.newBuilder()
+            .setModelName("H10")
+            .setHardwareCode("HW123")
+            .setDeviceVersion(Structures.PbVersion.newBuilder().setMajor(1).setMinor(2).setPatch(0).build())
+            .build()
+        coEvery { client.request(any()) } returns ByteArrayOutputStream().apply { firmwareInfo.writeTo(this) }
+        val retrofit = mockk<Retrofit>()
+        val firmwareApi = mockk<FirmwareUpdateApi>()
+        mockkObject(RetrofitClient.Companion)
+        every { RetrofitClient.createRetrofitInstance() } returns retrofit
+        every { retrofit.create(FirmwareUpdateApi::class.java) } returns firmwareApi
+        coEvery { firmwareApi.checkFirmwareUpdate(any()) } returns Response.success<FirmwareUpdateResponse>(204, null)
+        try {
+            val status = api.updateFirmware(deviceId, "").toList().last()
+            Assert.assertTrue(status is FirmwareUpdateStatus.FwUpdateNotAvailable)
+            coVerify(atLeast = 1) { client.request(any()) }
+            coVerify(exactly = 1) { firmwareApi.checkFirmwareUpdate(any()) }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+            unmockkObject(RetrofitClient.Companion)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    @Test
+    fun `updateFirmware aborts before reset when backup is cancelled`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val deviceType = "Ignite3"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockFirmwareConnection(deviceId, deviceType)
+        initCapabilityForFirmwareTest(deviceType, BlePolarDeviceCapabilitiesUtility.FileSystemType.POLAR_FILE_SYSTEM_V2, false)
+        val tmpFile = File.createTempFile("fw_cancel_", ".zip").also {
+            it.writeBytes(createFirmwareZip("firmware.bin" to byteArrayOf(1)))
+        }
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.sendNotification(any(), any()) } just runs
+        mockkConstructor(PolarBackupManager::class)
+        coEvery { anyConstructed<PolarBackupManager>().backupDevice() } throws CancellationException("backup cancelled")
+        try {
+            Assert.assertThrows(CancellationException::class.java) {
+                runBlocking { api.updateFirmware(deviceId, "file://${tmpFile.absolutePath}").toList() }
+            }
+            coVerify(exactly = 0) { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.RESET.ordinal, any()) }
+            coVerify { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.TERMINATE_SESSION_VALUE, null) }
+        } finally {
+            tmpFile.delete()
+            unmockkObject(PolarServiceClientUtils)
+            unmockkConstructor(PolarBackupManager::class)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    @Test
+    fun `updateFirmware reports failed restore once and cleans up incomplete sync`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val deviceType = "Ignite3"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockFirmwareConnection(deviceId, deviceType)
+        initCapabilityForFirmwareTest(deviceType, BlePolarDeviceCapabilitiesUtility.FileSystemType.POLAR_FILE_SYSTEM_V2, isDeviceSensor = false)
+        val tmpFile = File.createTempFile("fw_restore_fail_", ".zip").also {
+            it.writeBytes(createFirmwareZip("firmware.bin" to byteArrayOf(1, 2, 3)))
+        }
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.sendNotification(any(), any()) } just runs
+        every { client.write(any(), any()) } returns flowOf(3L)
+        mockkConstructor(PolarBackupManager::class)
+        coEvery { anyConstructed<PolarBackupManager>().backupDevice() } returns listOf(
+            PolarBackupManager.BackupFileData(byteArrayOf(1), "/U/0/", "USERID.BPB")
+        )
+        coEvery { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) } throws RuntimeException("restore verification failed")
+
+        try {
+            val results = api.updateFirmware(deviceId, "file://${tmpFile.absolutePath}").toList()
+            Assert.assertTrue(results.last() is FirmwareUpdateStatus.FwUpdateFailed)
+            Assert.assertTrue(results.last().details.contains("restore verification failed"))
+            Assert.assertFalse(results.any { it is FirmwareUpdateStatus.FwUpdateCompletedSuccessfully })
+            coVerify(exactly = 1) { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) }
+            coVerify(exactly = 1) {
+                client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.STOP_SYNC_VALUE, match {
+                    !PftpNotification.PbPFtpStopSyncParams.parseFrom(it).completed
+                })
+            }
+            coVerify(exactly = 1) { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.TERMINATE_SESSION_VALUE, null) }
+        } finally {
+            tmpFile.delete()
+            unmockkObject(PolarServiceClientUtils)
+            unmockkConstructor(PolarBackupManager::class)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    @Test
+    fun `updateFirmware preserves original write error when backup recovery and cleanup fail`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val deviceType = "Ignite3"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockFirmwareConnection(deviceId, deviceType)
+        initCapabilityForFirmwareTest(deviceType, BlePolarDeviceCapabilitiesUtility.FileSystemType.POLAR_FILE_SYSTEM_V2, isDeviceSensor = false)
+        val tmpFile = File.createTempFile("fw_recovery_fail_", ".zip").also {
+            it.writeBytes(createFirmwareZip("firmware.bin" to byteArrayOf(1, 2, 3)))
+        }
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.sendNotification(any(), any()) } just runs
+        coEvery { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.STOP_SYNC_VALUE, any()) } throws RuntimeException("cleanup failed")
+        every { client.write(any(), any()) } returns flow { throw RuntimeException("original write error") }
+        mockkConstructor(PolarBackupManager::class)
+        coEvery { anyConstructed<PolarBackupManager>().backupDevice() } returns listOf(
+            PolarBackupManager.BackupFileData(byteArrayOf(1), "/U/0/", "USERID.BPB")
+        )
+        coEvery { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) } throws RuntimeException("recovery error")
+        try {
+            val results = api.updateFirmware(deviceId, "file://${tmpFile.absolutePath}").toList()
+            val failure = results.last() as FirmwareUpdateStatus.FwUpdateFailed
+            Assert.assertTrue(failure.details.contains("original write error"))
+            Assert.assertFalse(failure.details.contains("backup restored,"))
+            coVerify(exactly = 1) { anyConstructed<PolarBackupManager>().restoreBackup(any(), any(), anyNullable()) }
+            coVerify(exactly = 1) { client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.TERMINATE_SESSION_VALUE, null) }
+        } finally {
+            tmpFile.delete()
+            unmockkObject(PolarServiceClientUtils)
+            unmockkConstructor(PolarBackupManager::class)
+            resetCapabilityUtilityState()
+        }
+    }
+
     // ── deleteDeviceDateFolders ───────────────────────────────────────────────
 
     @Test
@@ -1382,6 +1991,61 @@ class BDBleApiImplTest {
                     )
                 }
             }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `setSecurityMode distinguishes device statuses from unexpected response headers`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_FEATURES_CONFIGURATION_SERVICE))
+        val (client, _) = mockPfcConnection(deviceId)
+        val command = BlePfcClient.PfcMessage.PFC_CONFIGURE_SECURITY_MODE
+        val opcode = command.numVal.toByte()
+        val responseCode = BlePfcClient.RESPONSE_CODE
+        val notSupported = BlePfcClient.ERROR_NOT_SUPPORTED
+
+        fun reply(code: Byte, echoedOpcode: Byte, status: Byte) {
+            coEvery { client.sendControlPointCommand(command, 1) } returns
+                BlePfcClient.PfcResponse(byteArrayOf(code, echoedOpcode, status))
+        }
+
+        suspend fun assertSecurityModeError(reason: Reason, statusCode: Int?) {
+            try {
+                api.setSecurityMode(deviceId, secure = true)
+                Assert.fail("Expected security mode error: $reason")
+            } catch (error: PolarSecurityModeException) {
+                Assert.assertEquals(reason, error.reason)
+                Assert.assertEquals(statusCode, error.statusCode)
+            }
+        }
+
+        try {
+            reply(responseCode, opcode, BlePfcClient.SUCCESS)
+            api.setSecurityMode(deviceId, secure = true)
+
+            reply(responseCode, opcode, notSupported)
+            Assert.assertThrows(PolarOperationNotSupported::class.java) {
+                runBlocking { api.setSecurityMode(deviceId, secure = true) }
+            }
+
+            val statuses = mapOf(
+                BlePfcClient.ERROR_INVALID_PARAMETER to Reason.INVALID_PARAMETER,
+                BlePfcClient.ERROR_OPERATION_FAILED to Reason.OPERATION_FAILED,
+                BlePfcClient.ERROR_NOT_ALLOWED to Reason.NOT_ALLOWED,
+                0xFE.toByte() to Reason.UNKNOWN_STATUS
+            )
+            for ((status, reason) in statuses) {
+                reply(responseCode, opcode, status)
+                assertSecurityModeError(reason, status.toInt() and 0xFF)
+            }
+
+            reply(0, opcode, notSupported)
+            assertSecurityModeError(Reason.UNEXPECTED_RESPONSE_CODE, null)
+
+            reply(responseCode, BlePfcClient.PfcMessage.PFC_REQUEST_SECURITY_MODE.numVal.toByte(), notSupported)
+            assertSecurityModeError(Reason.UNEXPECTED_OPCODE, null)
         } finally {
             unmockkObject(PolarServiceClientUtils)
         }
@@ -2549,6 +3213,48 @@ class BDBleApiImplTest {
     }
 
     @Test
+    fun `isFeatureReady uses on demand HR readiness for HR and online streaming when opted out`() {
+        // Arrange
+        val options = PolarBleSdkOptions().apply { automaticallySubscribeToHrNotifications = false }
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR), options)
+        val session = mockk<BleDeviceSession>()
+        mockkObject(PolarServiceClientUtils)
+        try {
+            every { PolarServiceClientUtils.sessionHrClientReady(HR_DEVICE_ID, any(), false) } returns session
+            every { PolarServiceClientUtils.sessionPmdClientReady(HR_DEVICE_ID, any()) } returns session
+
+            // Act
+            val hrReady = api.isFeatureReady(HR_DEVICE_ID, PolarBleApi.PolarBleSdkFeature.FEATURE_HR)
+            val onlineReady = api.isFeatureReady(HR_DEVICE_ID, PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_ONLINE_STREAMING)
+
+            // Assert
+            Assert.assertTrue(hrReady)
+            Assert.assertTrue(onlineReady)
+            verify(exactly = 2) { PolarServiceClientUtils.sessionHrClientReady(HR_DEVICE_ID, any(), false) }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `isFeatureReady requires enabled HR notifications in automatic mode`() {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_HR))
+        mockkObject(PolarServiceClientUtils)
+        try {
+            every { PolarServiceClientUtils.sessionHrClientReady(HR_DEVICE_ID, any(), true) } throws com.polar.sdk.api.errors.PolarNotificationNotEnabled()
+
+            // Act
+            val ready = api.isFeatureReady(HR_DEVICE_ID, PolarBleApi.PolarBleSdkFeature.FEATURE_HR)
+
+            // Assert
+            Assert.assertFalse(ready)
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
     fun `setApiCallback registers callback and fires current BLE power state`() {
         val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_DEVICE_INFO))
         val callback = mockk<PolarBleApiCallbackProvider>(relaxed = true)
@@ -3008,6 +3714,101 @@ class BDBleApiImplTest {
     }
 
     @Test
+    fun `custom firmware check does not change the production default`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val api: PolarBleApi = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_FIRMWARE_UPDATE))
+        val (client, _) = mockFirmwareConnection(deviceId, "ignite3")
+        val firmwareInfo = Device.PbDeviceInfo.newBuilder()
+            .setModelName("ignite3")
+            .setHardwareCode("HW123")
+            .setDeviceVersion(Structures.PbVersion.newBuilder().setMajor(1).setMinor(2).setPatch(0).build())
+            .build()
+        coEvery { client.request(any()) } returns ByteArrayOutputStream().apply { firmwareInfo.writeTo(this) }
+
+        val requestUrls = mutableListOf<String>()
+        val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requestUrls.add(request.url.toString())
+            okhttp3.Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(204).message("No Content").body(ResponseBody.create(null, ByteArray(0))).build()
+        }.build()
+        val defaultRetrofit = RetrofitClient.createRetrofitInstance().newBuilder().client(httpClient).build()
+        mockkObject(RetrofitClient.Companion)
+        try {
+            every { RetrofitClient.createRetrofitInstance() } returns defaultRetrofit
+            every { RetrofitClient.createRetrofitInstance(any()) } answers { callOriginal().newBuilder().client(httpClient).build() }
+
+            Assert.assertTrue(api.checkFirmwareUpdate(deviceId).toList().single() is CheckFirmwareUpdateStatus.CheckFwUpdateNotAvailable)
+            for (invalidUrl in listOf("", "not a URL", "http://fma.example.com", "https://user@fma.example.com", "https://fma.example.com/?q=1", "https://fma.example.com/#fragment")) {
+                Assert.assertThrows(IllegalArgumentException::class.java) { api.checkFirmwareUpdate(deviceId, invalidUrl) }
+                Assert.assertThrows(IllegalArgumentException::class.java) { api.updateFirmwareWithFma(deviceId, invalidUrl) }
+            }
+            Assert.assertTrue(api.checkFirmwareUpdate(deviceId, "https://fma.example.com/staging").toList().single() is CheckFirmwareUpdateStatus.CheckFwUpdateNotAvailable)
+            Assert.assertTrue(api.checkFirmwareUpdate(deviceId).toList().single() is CheckFirmwareUpdateStatus.CheckFwUpdateNotAvailable)
+
+            Assert.assertEquals(listOf(
+                "https://firmware-management.polar.com/api/v1/firmware-update/check",
+                "https://fma.example.com/staging/api/v1/firmware-update/check",
+                "https://firmware-management.polar.com/api/v1/firmware-update/check"
+            ), requestUrls)
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+            unmockkObject(RetrofitClient.Companion)
+        }
+    }
+
+    @Test
+    fun `custom FMA update discovers the package and direct package update skips discovery`() = runTest {
+        val deviceId = "A1B2C3D4"
+        val deviceType = "H10"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_FIRMWARE_UPDATE))
+        val (client, _) = mockFirmwareConnection(deviceId, deviceType)
+        initCapabilityForFirmwareTest(deviceType, BlePolarDeviceCapabilitiesUtility.FileSystemType.H10_FILE_SYSTEM, isDeviceSensor = true)
+        val firmwareInfo = Device.PbDeviceInfo.newBuilder()
+            .setModelName(deviceType)
+            .setHardwareCode("HW123")
+            .setDeviceVersion(Structures.PbVersion.newBuilder().setMajor(1).setMinor(2).setPatch(0).build())
+            .build()
+        coEvery { client.request(any()) } returns ByteArrayOutputStream().apply { firmwareInfo.writeTo(this) }
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        coEvery { client.sendNotification(any(), any()) } just runs
+        val firmware = ByteArray(256) { it.toByte() }
+        every { client.write(any(), any()) } returns flowOf(firmware.size.toLong())
+        val zipBytes = createFirmwareZip("SYSUPDAT.IMG" to firmware)
+
+        val discoveryUrl = "https://fma.example.com/staging/api/v1/firmware-update/check"
+        val discoveredPackageUrl = "https://packages.example.com/discovered.zip"
+        val directPackageUrl = "https://packages.example.com/direct.zip"
+        val requests = mutableListOf<Pair<String, String>>()
+        val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url.toString()
+            requests.add(request.method to url)
+            val body = when (url) {
+                discoveryUrl -> """{"version":"1.3.0","fileUrl":"$discoveredPackageUrl","hardwareVersions":[]}""".toByteArray()
+                discoveredPackageUrl, directPackageUrl -> zipBytes
+                else -> error("Unexpected request: $url")
+            }
+            okhttp3.Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(ResponseBody.create(null, body)).build()
+        }.build()
+        val defaultRetrofit = RetrofitClient.createRetrofitInstance().newBuilder().client(httpClient).build()
+        mockkObject(RetrofitClient.Companion)
+        try {
+            every { RetrofitClient.createRetrofitInstance() } returns defaultRetrofit
+            every { RetrofitClient.createRetrofitInstance(any()) } answers { callOriginal().newBuilder().client(httpClient).build() }
+
+            Assert.assertTrue(api.updateFirmwareWithFma(deviceId, "https://fma.example.com/staging").toList().last() is FirmwareUpdateStatus.FwUpdateCompletedSuccessfully)
+            Assert.assertTrue(api.updateFirmware(deviceId, directPackageUrl).toList().last() is FirmwareUpdateStatus.FwUpdateCompletedSuccessfully)
+            Assert.assertEquals(listOf("POST" to discoveryUrl, "GET" to discoveredPackageUrl, "GET" to directPackageUrl), requests)
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+            unmockkObject(RetrofitClient.Companion)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    @Test
     fun `checkFirmwareUpdate returns mandatory update status when API marks the firmware as required`() = runTest {
         val deviceId = "A1B2C3D4"
         val deviceType = "ignite3"
@@ -3125,6 +3926,62 @@ class BDBleApiImplTest {
         } finally {
             unmockkObject(PolarServiceClientUtils)
             unmockkObject(PolarFileUtils)
+            resetCapabilityUtilityState()
+        }
+    }
+
+    @Test
+    fun `deleteStoredDeviceData recovers unreadable AUTOS files but throws on failed downloads`() = runTest {
+        val deviceId = "E123456F"
+        val api = BDBleApiImpl.getInstance(context, setOf(PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL))
+        val (client, _) = mockPsFtpConnection(deviceId)
+        initCapabilityForFirmwareTest("H10", BlePolarDeviceCapabilitiesUtility.FileSystemType.POLAR_FILE_SYSTEM_V2, false)
+        val folder = "/U/0/AUTOS/"
+        val cutoff = LocalDate.of(2026, 2, 28)
+        fun samples(month: Int, day: Int): ByteArray =
+            fi.polar.remote.representation.protobuf.AutomaticSamples.PbAutomaticSampleSessions.newBuilder()
+                .setDay(PbDate.newBuilder().setYear(2026).setMonth(month).setDay(day)).build().toByteArray()
+        val names = (0..4).map { "AUTOS00$it.BPB" } + "UNRELATED.BPB"
+        val files = names.zip(listOf(byteArrayOf(0x0A, 0x02, 0x08), byteArrayOf(), samples(2, 30), samples(3, 1), samples(2, 28), byteArrayOf())).toMap()
+        val listing = PftpResponse.PbPFtpDirectory.newBuilder().apply {
+            for (name in names) addEntries(PftpResponse.PbPFtpEntry.newBuilder().setName(name).setSize(10))
+        }.build().toByteArray()
+        val removed = mutableListOf<String>()
+        val downloaded = mutableListOf<String>()
+        val transferError = IllegalStateException("Transfer failed")
+        var failDownload = false
+        coEvery { client.request(any()) } coAnswers {
+            val request = PftpRequest.PbPFtpOperation.parseFrom(firstArg<ByteArray>())
+            val data = when {
+                request.command == PftpRequest.PbPFtpOperation.Command.REMOVE -> {
+                    removed.add(request.path)
+                    byteArrayOf()
+                }
+                request.path == folder -> listing
+                else -> {
+                    downloaded.add(request.path)
+                    if (failDownload) throw transferError
+                    files.getValue(request.path.removePrefix(folder))
+                }
+            }
+            ByteArrayOutputStream().apply { write(data) }
+        }
+        try {
+            api.deleteStoredDeviceData(deviceId, PolarBleApi.PolarStoredDataType.AUTO_SAMPLE, cutoff)
+            Assert.assertEquals(names.take(5).map { folder + it }, downloaded)
+            Assert.assertEquals(listOf(0, 1, 2, 4).map { folder + names[it] }, removed)
+
+            removed.clear()
+            downloaded.clear()
+            failDownload = true
+            val error = Assert.assertThrows(Exception::class.java) {
+                runBlocking { api.deleteStoredDeviceData(deviceId, PolarBleApi.PolarStoredDataType.AUTO_SAMPLE, cutoff) }
+            }
+            Assert.assertSame(transferError, error.cause)
+            Assert.assertEquals(listOf(folder + names.first()), downloaded)
+            Assert.assertTrue(removed.isEmpty())
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
             resetCapabilityUtilityState()
         }
     }
@@ -3365,6 +4222,146 @@ class BDBleApiImplTest {
             Assert.assertThrows(PolarServiceNotAvailable::class.java) {
                 runBlocking { api.getOfflineRecordingStatus(deviceId) }
             }
+        } finally {
+            unmockkObject(PolarServiceClientUtils)
+        }
+    }
+
+    @Test
+    fun `prepareFirmwareUpdate_retriesQuery_whenDeviceRepliesTryAgain`() = runTest {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, emptySet())
+        val client = mockk<BlePsFtpClient>()
+        var calls = 0
+        coEvery { client.query(any(), any()) } answers {
+            calls++
+            if (calls < 3) throw BlePsFtpUtils.PftpResponseError("Request failed", 2)
+            ByteArrayOutputStream()
+        }
+
+        // Act
+        api.prepareFirmwareUpdate(client, "SYSUPDAT.IMG", maxAttempts = 5, retryDelayMs = 10L)
+
+        // Assert
+        Assert.assertEquals(3, calls)
+    }
+
+    @Test
+    fun `prepareFirmwareUpdate_throwsError_whenTryAgainAttemptsExhausted`() = runTest {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, emptySet())
+        val client = mockk<BlePsFtpClient>()
+        var calls = 0
+        coEvery { client.query(any(), any()) } answers {
+            calls++
+            throw BlePsFtpUtils.PftpResponseError("Request failed", 2)
+        }
+
+        // Act
+        val error = runCatching { api.prepareFirmwareUpdate(client, "SYSUPDAT.IMG", maxAttempts = 3, retryDelayMs = 10L) }.exceptionOrNull()
+
+        // Assert
+        Assert.assertTrue(error is BlePsFtpUtils.PftpResponseError)
+        Assert.assertEquals(3, calls)
+    }
+
+    @Test
+    fun `prepareFirmwareUpdate_doesNotRetry_whenErrorIsNotTryAgain`() = runTest {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, emptySet())
+        val client = mockk<BlePsFtpClient>()
+        var calls = 0
+        coEvery { client.query(any(), any()) } answers {
+            calls++
+            throw IllegalStateException("fail")
+        }
+
+        // Act
+        val error = runCatching { api.prepareFirmwareUpdate(client, "SYSUPDAT.IMG", maxAttempts = 5, retryDelayMs = 10L) }.exceptionOrNull()
+
+        // Assert
+        Assert.assertTrue(error is IllegalStateException)
+        Assert.assertEquals(1, calls)
+    }
+
+    @Test
+    fun `prepareFirmwareUpdate_rethrowsCancellation_whenQueryIsCancelled`() = runTest {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, emptySet())
+        val client = mockk<BlePsFtpClient>()
+        var calls = 0
+        coEvery { client.query(any(), any()) } answers {
+            calls++
+            throw CancellationException("cancelled")
+        }
+
+        // Act
+        val error = runCatching { api.prepareFirmwareUpdate(client, "SYSUPDAT.IMG", maxAttempts = 5, retryDelayMs = 10L) }.exceptionOrNull()
+
+        // Assert
+        Assert.assertTrue(error is CancellationException)
+        Assert.assertEquals(1, calls)
+    }
+
+    @Test
+    fun `writeFirmwareToDevice_throwsInterrupted_whenDisconnectedBeforeAllBytesWritten`() = runTest {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, emptySet())
+        val client = mockk<BlePsFtpClient>()
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        every { client.write(any(), any()) } returns flow {
+            emit(50L)
+            throw BleDisconnected()
+        }
+
+        // Act
+        val error = runCatching {
+            api.writeFirmwareToDevice(mockk(relaxed = true), client, listOf("SYSUPDAT.IMG" to ByteArray(100)))
+        }.exceptionOrNull()
+
+        // Assert
+        Assert.assertTrue(error is BDBleApiImpl.FirmwareWriteInterruptedException)
+    }
+
+    @Test
+    fun `writeFirmwareToDevice_rethrowsDisconnect_whenAllBytesWritten`() = runTest {
+        // Arrange
+        val api = BDBleApiImpl.getInstance(context, emptySet())
+        val client = mockk<BlePsFtpClient>()
+        coEvery { client.query(any(), any()) } returns ByteArrayOutputStream()
+        every { client.write(any(), any()) } returns flow {
+            emit(100L)
+            throw BleDisconnected()
+        }
+
+        // Act
+        val error = runCatching {
+            api.writeFirmwareToDevice(mockk(relaxed = true), client, listOf("SYSUPDAT.IMG" to ByteArray(100)))
+        }.exceptionOrNull()
+
+        // Assert
+        Assert.assertTrue(error is BleDisconnected)
+    }
+
+    @Test
+    fun `waitDeviceSessionWithPftpToOpen_reopensConnection_whenSessionIsClosed`() = runTest {
+        // Arrange
+        val (api, listener) = mockConnectionListener()
+        val session = mockConnectionSession("12345678", "AA:BB:CC:00:00:01")
+        mockkObject(PolarServiceClientUtils)
+        every { PolarServiceClientUtils.fetchSession(any(), any()) } returns session
+        var calls = 0
+        every { PolarServiceClientUtils.sessionPsFtpClientReady(any(), any()) } answers {
+            if (++calls == 1) throw PolarServiceNotAvailable()
+            mockk(relaxed = true)
+        }
+
+        try {
+            // Act
+            api.waitDeviceSessionWithPftpToOpen("12345678", 60L, pollIntervalMs = 1L)
+
+            // Assert
+            verify(exactly = 1) { listener.openSessionDirect(session) }
         } finally {
             unmockkObject(PolarServiceClientUtils)
         }

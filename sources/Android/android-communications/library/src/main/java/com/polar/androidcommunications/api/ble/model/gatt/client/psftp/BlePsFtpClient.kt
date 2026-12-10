@@ -12,6 +12,7 @@ import com.polar.androidcommunications.api.ble.model.gatt.BleGattBase
 import com.polar.androidcommunications.api.ble.model.gatt.BleGattTxInterface
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpNotificationMessage
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpOperationTimeout
+import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpProtocolError
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpResponseError
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpRfc76ResponseHeader
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.Rfc76SequenceNumber
@@ -490,9 +491,13 @@ class BlePsFtpClient(txInterface: BleGattTxInterface) :
                                 e(TAG, "Frame sending interrupted by device!")
                                 val response = BlePsFtpUtils.processRfc76MessageFrameHeader(cancelPacket.first)
                                 if (response.status == 0) {
+                                    // Success is valid only after the final frame was sent.
+                                    if (response.error == 0) {
+                                        throw PftpProtocolError("PS-FTP success response received before the final write frame")
+                                    }
                                     throw PftpResponseError("Stream canceled: ", response.error)
                                 } else {
-                                    throw Throwable("Stream canceled")
+                                    throw PftpProtocolError("Stream canceled")
                                 }
                             }
                         }

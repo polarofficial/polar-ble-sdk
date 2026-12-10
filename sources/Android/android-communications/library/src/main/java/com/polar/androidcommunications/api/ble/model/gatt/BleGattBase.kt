@@ -9,7 +9,6 @@ import com.polar.androidcommunications.api.ble.exceptions.BleDisconnected
 import com.polar.androidcommunications.common.ble.AtomicSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -63,6 +62,9 @@ abstract class BleGattBase {
     var isPrimaryService: Boolean = false
     protected val serviceDiscovered: AtomicBoolean = AtomicBoolean(false)
 
+    // Increments at every reset. A waiter uses it to detect a disconnect that happened while it waits.
+    private val resetCount = AtomicInteger(0)
+
     // sets flag that this client/service requires as a whole encryption
     var isEncryptionRequired: Boolean = false
         private set
@@ -93,6 +95,7 @@ abstract class BleGattBase {
             }
         }
         synchronized(serviceDiscovered) {
+            resetCount.incrementAndGet()
             serviceDiscovered.set(false)
             (serviceDiscovered as Object).notifyAll()
         }
@@ -137,7 +140,7 @@ abstract class BleGattBase {
     }
 
     // only for CCC
-    fun descriptorWritten(characteristic: UUID, active: Boolean, status: Int) {
+    open fun descriptorWritten(characteristic: UUID, active: Boolean, status: Int) {
         val integer = getNotificationAtomicInteger(characteristic)
         if (integer != null) {
             synchronized(integer) {
@@ -242,6 +245,13 @@ abstract class BleGattBase {
         addCharacteristic(characteristic, PROPERTY_NOTIFY or PROPERTY_INDICATE)
     }
 
+    protected fun addOnDemandCharacteristicNotification(characteristic: UUID) {
+        if (!containsNotifyCharacteristic(characteristic)) {
+            mandatoryNotificationCharacteristics[characteristic] = AtomicInteger(-1)
+        }
+        characteristics[characteristic] = false
+    }
+
     /**
      * Remove notification characteristic from this client. This will remove the
      * notification/indication automatic enable after connection establishment
@@ -307,22 +317,31 @@ abstract class BleGattBase {
      * Suspend until the service is discovered.
      *
      * @param checkConnection optionally check is currently connected
-     * @throws BleDisconnected if connection is lost while waiting
+     * @param timeoutMs       max ms to wait; 0 means wait indefinitely
+     * @throws BleDisconnected if connection is lost while waiting or the timeout expires
      */
-    suspend fun waitServiceDiscovered(checkConnection: Boolean) = withContext(Dispatchers.IO) {
-        if (!checkConnection || txInterface.isConnected()) {
+    suspend fun waitServiceDiscovered(checkConnection: Boolean, timeoutMs: Long = NOTIFICATION_ENABLE_TIMEOUT_MS) =
+        runInterruptible(Dispatchers.IO) {
+            if (checkConnection && !txInterface.isConnected()) {
+                throw BleDisconnected()
+            }
             synchronized(serviceDiscovered) {
-                if (!serviceDiscovered.get()) {
-                    (serviceDiscovered as Object).wait()
-                }
-                if (!txInterface.isConnected() || !serviceDiscovered.get()) {
-                    throw BleDisconnected()
+                val startResetCount = resetCount.get()
+                val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+                while (!serviceDiscovered.get()) {
+                    if (resetCount.get() != startResetCount || (checkConnection && !txInterface.isConnected())) {
+                        throw BleDisconnected()
+                    }
+                    if (timeoutMs > 0) {
+                        val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+                        if (remainingMs <= 0) throw BleDisconnected()
+                        (serviceDiscovered as Object).wait(remainingMs)
+                    } else {
+                        (serviceDiscovered as Object).wait()
+                    }
                 }
             }
-        } else {
-            throw BleDisconnected()
         }
-    }
 
     /**
      * Suspend until the notification for the given characteristic is enabled.

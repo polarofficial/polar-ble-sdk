@@ -50,15 +50,27 @@ struct ActivityDatePickerView: View {
                             if (!dates.isEmpty) {
                                 var calendar = Calendar.current
                                 calendar.timeZone = TimeZone(abbreviation: "UTC")!
-                                let startDate = calendar.date(from: dates.min()!)!
-                                let endDate = calendar.date(from: dates.max()!)!
+                                let first = dates.min()!
+                                let last = dates.max()!
+                                let startDay = DateComponents(year: first.year, month: first.month, day: first.day)
+                                let endDay = DateComponents(year: last.year, month: last.month, day: last.day)
+                                let isSleep = bleSdkManager.activityRecordingData.activityType == .SLEEP
+                                let startDate = calendar.date(from: isSleep ? startDay : first)!
+                                let endDate = calendar.date(from: isSleep ? endDay : last)!
                                 bleSdkManager.activityRecordingData.startDate = startDate
                                 bleSdkManager.activityRecordingData.endDate = endDate
                                 showActivityView = true
                                 await measureElapsedTime {
                                     switch bleSdkManager.activityRecordingData.activityType {
                                     case .SLEEP:
-                                        await bleSdkManager.getSleep(start: startDate, end:  endDate)
+                                        // The SDK resolves sleep file paths in the phone's local calendar.
+                                        let localCalendar = Calendar.current
+                                        guard let sleepStart = localCalendar.date(from: startDay),
+                                              let sleepEnd = localCalendar.date(from: endDay) else {
+                                            bleSdkManager.activityRecordingData.loadingState = .failed(error: "Invalid sleep date range")
+                                            return
+                                        }
+                                        await bleSdkManager.getSleep(start: sleepStart, end: sleepEnd)
                                     case .STEPS:
                                         await bleSdkManager.getSteps(start: startDate, end:  endDate)
                                     case .CALORIES:

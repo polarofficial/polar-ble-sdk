@@ -284,6 +284,23 @@ final class PolarServiceClientUtilsTests: XCTestCase {
         XCTAssertTrue(result === session)
     }
 
+    func testSessionHrClientReady_optOutRequiresDiscoveredMeasurement() throws {
+        let session = makeSession()
+        session.state = .sessionOpen
+        let transmitter = makeTransmitter()
+        let client = BleHrClient(gattServiceTransmitter: transmitter, automaticallySubscribeToHrNotifications: false)
+        client.setServiceDiscovered(true)
+        session.gattClients = [client]
+        sut.stubbedSessions = [session]
+
+        XCTAssertThrowsError(try sut.sessionHrClientReady(session.address.uuidString))
+        client.processCharacteristicDiscovered(BleHrClient.HR_MEASUREMENT, properties: CBCharacteristicProperties.notify.rawValue)
+        XCTAssertThrowsError(try sut.sessionHrClientReady(session.address.uuidString))
+        client.setCharacteristicsDiscovered(true)
+        XCTAssertTrue(try sut.sessionHrClientReady(session.address.uuidString) === session)
+        withExtendedLifetime(transmitter) {}
+    }
+
     // MARK: - getRSSIValue
 
     func testGetRSSIValue_sessionFound_returnsRssi() throws {

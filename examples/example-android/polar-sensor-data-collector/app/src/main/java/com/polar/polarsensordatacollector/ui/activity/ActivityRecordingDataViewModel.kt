@@ -18,6 +18,8 @@ import com.polar.polarsensordatacollector.repository.ResultOfRequest
 import com.polar.polarsensordatacollector.ui.utils.FileUtils
 import com.polar.sdk.impl.utils.CaloriesType
 import com.polar.sdk.api.PolarBleApi
+import com.polar.sdk.api.model.sleep.PolarSleepData
+import com.polar.sdk.api.model.sleep.PolarSleepFetchResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,7 +41,7 @@ internal data class ActivityRecordingDataDevConnectionState(
 
 sealed class ActivityDataUiState {
     object IsFetching : ActivityDataUiState()
-    class FetchedData(val data: ActivityRecordingData) : ActivityDataUiState()
+    class FetchedData(val data: ActivityRecordingData, val sleepStatuses: List<String> = emptyList()) : ActivityDataUiState()
     class Failure(
         val message: String,
         val throwable: Throwable?
@@ -118,9 +120,10 @@ class ActivityRecordingDataViewModel @Inject constructor(
             val startTime = System.currentTimeMillis()
             when (activityRecordingType) {
                 PolarBleApi.PolarActivityDataType.SLEEP ->
-                    when (val sleepRecording = polarDeviceStreamingRepository.getSleepData(identifier, startDate, endDate)) {
+                    when (val sleepRecording = polarDeviceStreamingRepository.getSleepResults(identifier, startDate, endDate)) {
                         is ResultOfRequest.Success -> {
-                            if (sleepRecording.value != null) {
+                            val outcomes = sleepRecording.value
+                            if (outcomes != null) {
                                 val gson = GsonBuilder()
                                     .registerTypeAdapter(LocalDate::class.java, JsonSerializer<LocalDate> { src, _, _ ->
                                         JsonPrimitive(src?.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")))
@@ -133,13 +136,25 @@ class ActivityRecordingDataViewModel @Inject constructor(
                                     })
                                     .setPrettyPrinting()
                                     .create()
-                                val json = gson.toJson(sleepRecording.value)
+                                val sleepData = outcomes.filterIsInstance<PolarSleepFetchResult.Available>()
+                                    .map { PolarSleepData(it.date, it.result) }
+                                val statuses = outcomes.map { outcome ->
+                                    val status = when (outcome) {
+                                        is PolarSleepFetchResult.Available -> "Available"
+                                        is PolarSleepFetchResult.NotFound -> "Not found on device at time of request"
+                                        is PolarSleepFetchResult.Failure -> "Fetch failed: ${outcome.cause}"
+                                    }
+                                    "${outcome.date}: $status"
+                                }
+                                val json = gson.toJson(sleepData)
                                 val fileUri = fileUtils.saveToFile(
                                     json.encodeToByteArray(),
                                     "/SLEEP/$startDate-sleep.json"
                                 )
                                 val sleepRecordingData = ActivityRecordingData(startDate.toString(), endDate.toString(), fileUri, PolarBleApi.PolarActivityDataType.SLEEP)
-                                updateActivityDataUiState(sleepRecordingData, fileUri, PolarBleApi.PolarActivityDataType.SLEEP)
+                                withContext(Dispatchers.Main) {
+                                    activityDataUiState = ActivityDataUiState.FetchedData(sleepRecordingData, statuses)
+                                }
                             } else {
                                 activityDataUiState = ActivityDataUiState.Failure("fetch sleep recording responded with empty data", null)
                             }

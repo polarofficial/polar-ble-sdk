@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.polar.androidcommunications.api.ble.model.gatt.client.ChargeState
+import com.polar.androidcommunications.api.ble.model.gatt.client.PowerSourceState
 import com.polar.polarsensordatacollector.R
 import com.polar.polarsensordatacollector.repository.PolarDeviceRepository
 import com.polar.polarsensordatacollector.repository.ResultOfRequest
@@ -20,22 +22,29 @@ import java.util.EnumMap
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.*
 import javax.inject.Inject
 
 sealed class OfflineRecordingUiState {
     class Enabled(val recordingFeatures: List<PolarBleApi.PolarDeviceDataType>) : OfflineRecordingUiState()
+    class Refreshing(val recordingFeatures: List<PolarBleApi.PolarDeviceDataType>) : OfflineRecordingUiState()
     object FetchingStatus : OfflineRecordingUiState()
 }
 
@@ -77,6 +86,8 @@ class OfflineRecordingViewModel @Inject constructor(
 ) : ViewModel() {
     companion object {
         private const val TAG = "OfflineRecordingViewModel"
+        private const val POWER_STATUS_SETTLE_DELAY_MS = 150L
+        private const val CHARGING_STATUS_RECHECK_DELAY_MS = 1_000L
     }
 
     private val identifier = state.get<String>(ONLINE_OFFLINE_KEY_DEVICE_ID) ?: throw Exception("Offline recording viewModel must know the identifier")
@@ -91,6 +102,7 @@ class OfflineRecordingViewModel @Inject constructor(
 
     private val _uiOfflineRecordingState = MutableStateFlow<OfflineRecordingUiState>(OfflineRecordingUiState.FetchingStatus)
     val uiOfflineRecordingState: StateFlow<OfflineRecordingUiState> = _uiOfflineRecordingState.asStateFlow()
+    private val recordingOperationMutex = Mutex()
 
     private val _uiShowError = MutableSharedFlow<MessageUiState>(extraBufferCapacity = 1)
     val uiShowError: SharedFlow<MessageUiState> = _uiShowError.asSharedFlow()
@@ -127,6 +139,29 @@ class OfflineRecordingViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .filter { it }
                 .collect { getOfflineRecordingStatus() }
+        }
+
+        viewModelScope.launch {
+            combine(
+                polarDeviceStreamingRepository.deviceChargingStates.map { it[identifier] },
+                polarDeviceStreamingRepository.devicePowerSources.map { states ->
+                    states[identifier]?.let { it.wiredExternalPowerConnected to it.wirelessExternalPowerConnected }
+                }
+            ) { chargeState, powerSources -> chargeState to powerSources }
+                .distinctUntilChanged()
+                .collectLatest { (chargeState, powerSources) ->
+                    if ((chargeState != null && chargeState != ChargeState.UNKNOWN) || powerSources != null) {
+                        delay(POWER_STATUS_SETTLE_DELAY_MS)
+                        refreshOfflineRecordingStatus()
+                        if (chargeState == ChargeState.CHARGING ||
+                            powerSources?.first == PowerSourceState.CONNECTED ||
+                            powerSources?.second == PowerSourceState.CONNECTED) {
+                            // Charging can be reported before the device has stopped its recordings.
+                            delay(CHARGING_STATUS_RECHECK_DELAY_MS)
+                            refreshOfflineRecordingStatus()
+                        }
+                    }
+                }
         }
     }
 
@@ -297,41 +332,45 @@ class OfflineRecordingViewModel @Inject constructor(
 
     fun startOfflineRecording(features: List<PolarBleApi.PolarDeviceDataType>) {
         viewModelScope.launch(Dispatchers.IO) {
-            for (feature in features) {
-                offlineRecEnabledUpdateUiState(enabledFeature = feature)
+            recordingOperationMutex.withLock {
+                for (feature in features) {
+                    offlineRecEnabledUpdateUiState(enabledFeature = feature)
 
-                val derivedSettings = settingsCache[feature]?.selectedDerivedSettings
+                    val derivedSettings = settingsCache[feature]?.selectedDerivedSettings
 
-                if (feature == PolarBleApi.PolarDeviceDataType.ACC && derivedSettings != null) {
-                    polarDeviceStreamingRepository.stopDerivedOfflineRecording(identifier)
-                    when (val dr = polarDeviceStreamingRepository.startDerivedOfflineRecording(identifier, derivedSettings)) {
-                        is ResultOfRequest.Success -> Unit
-                        is ResultOfRequest.Failure -> {
+                    if (feature == PolarBleApi.PolarDeviceDataType.ACC && derivedSettings != null) {
+                        polarDeviceStreamingRepository.stopDerivedOfflineRecording(identifier)
+                        when (val dr = polarDeviceStreamingRepository.startDerivedOfflineRecording(identifier, derivedSettings)) {
+                            is ResultOfRequest.Success -> Unit
+                            is ResultOfRequest.Failure -> {
+                                offlineRecDisabledUpdateUiState(disabledFeature = feature)
+                                showError("ACC computed data recording failed", dr.throwable)
+                            }
+                        }
+                        continue
+                    }
+
+                    val settings = if (feature == PolarBleApi.PolarDeviceDataType.PPI || feature == PolarBleApi.PolarDeviceDataType.HR || feature == PolarBleApi.PolarDeviceDataType.DERIVED_MEASUREMENT) {
+                        null
+                    } else {
+                        try {
+                            getOfflineRecSettingsToStartRec(identifier, feature)
+                        } catch (settingsException: Exception) {
                             offlineRecDisabledUpdateUiState(disabledFeature = feature)
-                            showError("ACC computed data recording failed", dr.throwable)
+                            showError("Couldn't get settings for $feature", settingsException)
+                            return@launch
                         }
                     }
-                    continue
-                }
-
-                val settings = if (feature == PolarBleApi.PolarDeviceDataType.PPI || feature == PolarBleApi.PolarDeviceDataType.HR || feature == PolarBleApi.PolarDeviceDataType.DERIVED_MEASUREMENT) {
-                    null
-                } else {
-                    try {
-                        getOfflineRecSettingsToStartRec(identifier, feature)
-                    } catch (settingsException: Exception) {
-                        showError("Couldn't get settings for $feature", settingsException)
-                        return@launch
-                    }
-                }
-                when (val result = polarDeviceStreamingRepository.startOfflineRecording(identifier, feature, settings)) {
-                    is ResultOfRequest.Success -> { /* nothing extra for non-derived */ }
-                    is ResultOfRequest.Failure -> {
-                        when (val stop = polarDeviceStreamingRepository.stopOfflineRecording(identifier, feature)) {
-                            is ResultOfRequest.Success -> offlineRecDisabledUpdateUiState(disabledFeature = feature)
-                            is ResultOfRequest.Failure -> showError(stop.message, stop.throwable)
+                    when (val result = polarDeviceStreamingRepository.startOfflineRecording(identifier, feature, settings)) {
+                        is ResultOfRequest.Success -> { /* nothing extra for non-derived */ }
+                        is ResultOfRequest.Failure -> {
+                            when (val stop = polarDeviceStreamingRepository.stopOfflineRecording(identifier, feature)) {
+                                is ResultOfRequest.Success -> offlineRecDisabledUpdateUiState(disabledFeature = feature)
+                                is ResultOfRequest.Failure -> showError(stop.message, stop.throwable)
+                            }
+                            showError(result.message, result.throwable)
+                            getOfflineRecordingStatus()
                         }
-                        showError(result.message, result.throwable)
                     }
                 }
             }
@@ -340,45 +379,69 @@ class OfflineRecordingViewModel @Inject constructor(
 
     fun stopOfflineRecording(features: List<PolarDeviceDataType>) {
         viewModelScope.launch(Dispatchers.IO) {
-            for (feature in features) {
-                val enabled = uiOfflineRecordingState.value as? OfflineRecordingUiState.Enabled
-                val enabledFeatures = enabled?.recordingFeatures
-                val isDerivedOnly = feature == PolarDeviceDataType.ACC &&
-                        enabledFeatures?.contains(PolarDeviceDataType.DERIVED_MEASUREMENT) == true
-                if (isDerivedOnly) {
-                    polarDeviceStreamingRepository.stopDerivedOfflineRecording(identifier)
-                    offlineRecDisabledUpdateUiState(disabledFeature = feature)
-                    continue
-                }
-
-                when (val result = polarDeviceStreamingRepository.stopOfflineRecording(identifier, feature)) {
-                    is ResultOfRequest.Success -> {
-                        offlineRecDisabledUpdateUiState(disabledFeature = feature)
+            recordingOperationMutex.withLock {
+                for (feature in features) {
+                    val enabled = uiOfflineRecordingState.value as? OfflineRecordingUiState.Enabled
+                    val enabledFeatures = enabled?.recordingFeatures
+                    val isDerivedOnly = feature == PolarDeviceDataType.ACC &&
+                            enabledFeatures?.contains(PolarDeviceDataType.DERIVED_MEASUREMENT) == true
+                    if (isDerivedOnly) {
+                        when (val result = polarDeviceStreamingRepository.stopDerivedOfflineRecording(identifier)) {
+                            is ResultOfRequest.Success -> {
+                                // Remove the synthetic feature too. Else the UI keeps the ACC stop button.
+                                offlineRecDisabledUpdateUiState(disabledFeature = PolarDeviceDataType.DERIVED_MEASUREMENT)
+                                offlineRecDisabledUpdateUiState(disabledFeature = feature)
+                            }
+                            is ResultOfRequest.Failure -> showError(result.message, result.throwable)
+                        }
                         getOfflineRecordingStatus()
+                        continue
                     }
-                    is ResultOfRequest.Failure -> {
-                        offlineRecDisabledUpdateUiState(disabledFeature = feature)
-                        showError(result.message, result.throwable)
+
+                    when (val result = polarDeviceStreamingRepository.stopOfflineRecording(identifier, feature)) {
+                        is ResultOfRequest.Success -> {
+                            offlineRecDisabledUpdateUiState(disabledFeature = feature)
+                            getOfflineRecordingStatus()
+                        }
+                        is ResultOfRequest.Failure -> {
+                            showError(result.message, result.throwable)
+                            getOfflineRecordingStatus()
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun getOfflineRecordingStatus() {
+    fun refreshOfflineRecordingStatus(): Job? {
+        return if (_uiAvailableOfflineRecTypesState.value.offlineRecordingsAvailableOfflineRecordingsState.values.any { it }) {
+            getOfflineRecordingStatus()
+        } else {
+            null
+        }
+    }
+
+    private fun getOfflineRecordingStatus(): Job {
         Log.d(TAG, "getOfflineRecordingStatus()")
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiOfflineRecordingState.update {
-                OfflineRecordingUiState.FetchingStatus
-            }
-            when (val result = polarDeviceStreamingRepository.requestOfflineRecordingStatus(identifier)) {
-                is ResultOfRequest.Success -> {
-                    _uiOfflineRecordingState.update {
-                        OfflineRecordingUiState.Enabled(recordingFeatures = result.value ?: emptyList())
+        return viewModelScope.launch(Dispatchers.IO) {
+            recordingOperationMutex.withLock {
+                _uiOfflineRecordingState.update {
+                    if (it is OfflineRecordingUiState.Enabled) {
+                        OfflineRecordingUiState.Refreshing(it.recordingFeatures)
+                    } else {
+                        OfflineRecordingUiState.FetchingStatus
                     }
                 }
-                is ResultOfRequest.Failure -> {
-                    showError(result.message, result.throwable)
+                when (val result = polarDeviceStreamingRepository.requestOfflineRecordingStatus(identifier)) {
+                    is ResultOfRequest.Success -> {
+                        _uiOfflineRecordingState.update {
+                            OfflineRecordingUiState.Enabled(recordingFeatures = result.value ?: emptyList())
+                        }
+                    }
+                    is ResultOfRequest.Failure -> {
+                        _uiOfflineRecordingState.value = OfflineRecordingUiState.FetchingStatus
+                        showError(result.message, result.throwable)
+                    }
                 }
             }
         }

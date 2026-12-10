@@ -574,7 +574,7 @@ public interface <span class="typeNameLabel"><a href=PolarOnlineStreamingApi.htm
                                     <li class="blockList">
                                         <h4>startHrStreaming</h4>
                                         <pre class="methodSignature"> abstract Flow&lt;<a href=model/PolarHrData.html>PolarHrData</a>&gt; <a href=PolarOnlineStreamingApi.html#startHrStreaming(java.lang.String)>startHrStreaming</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier)</pre>
-                                        <div class="block"><p>Start heart rate stream. Heart rate stream is stopped if the connection is closed, error occurs or flow collection is cancelled.</p><p>Requires feature <a href=PolarBleApi.PolarBleSdkFeature.html#FEATURE_HR>PolarBleApi.PolarBleSdkFeature.FEATURE_HR</a></p></div>
+                                        <div class="block"><p>Start heart rate stream. Heart rate stream is stopped if the connection is closed, error occurs or flow collection is cancelled.</p><p>Requires feature <a href=PolarBleApi.PolarBleSdkFeature.html#FEATURE_HR>PolarBleApi.PolarBleSdkFeature.FEATURE_HR</a> If automatic HR notifications are disabled in <a href=PolarBleSdkOptions.html>PolarBleSdkOptions</a>, collection enables notifications and cancellation of the last collector disables them.</p></div>
 
                                         <dl>
 
@@ -607,7 +607,7 @@ public interface <span class="typeNameLabel"><a href=PolarOnlineStreamingApi.htm
                                     <li class="blockList">
                                         <h4>stopHrStreaming</h4>
                                         <pre class="methodSignature"> abstract <a href=https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-unit/index.html>Unit</a> <a href=PolarOnlineStreamingApi.html#stopHrStreaming(java.lang.String)>stopHrStreaming</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier)</pre>
-                                        <div class="block"><p>Stops heart rate stream.</p></div>
+                                        <div class="block"><p>Stops heart rate stream. If automatic HR notifications are disabled, this stops all heart rate collectors for the device and disables its heart rate notifications.</p></div>
 
                                         <dl>
 

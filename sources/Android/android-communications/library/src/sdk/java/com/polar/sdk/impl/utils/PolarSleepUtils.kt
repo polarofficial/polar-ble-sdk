@@ -5,7 +5,9 @@ import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpC
 import com.polar.sdk.api.model.sleep.*
 import com.polar.services.datamodels.protobuf.SleepSkinTemperatureResult
 import fi.polar.remote.representation.protobuf.SleepanalysisResult
+import kotlinx.coroutines.CancellationException
 import protocol.PftpRequest
+import protocol.PftpResponse.PbPFtpDirectory
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -19,6 +21,19 @@ private val dateFormatter = DateTimeFormatter.ofPattern("yyyyMMdd", Locale.ENGLI
 private const val TAG = "PolarSleepUtils"
 
 internal object PolarSleepUtils {
+
+    fun dayDirectoryName(date: LocalDate): String = "${date.format(dateFormatter)}/"
+
+    suspend fun listDayDirectories(client: BlePsFtpClient): Set<String> {
+        val response = client.request(
+            PftpRequest.PbPFtpOperation.newBuilder()
+                .setCommand(PftpRequest.PbPFtpOperation.Command.GET)
+                .setPath(ARABICA_USER_ROOT_FOLDER)
+                .build()
+                .toByteArray()
+        )
+        return PbPFtpDirectory.parseFrom(response.toByteArray()).entriesList.mapTo(mutableSetOf()) { it.name }
+    }
 
     /**
      * Read sleep data for a given date.
@@ -36,44 +51,39 @@ internal object PolarSleepUtils {
      */
     private suspend fun readSleepData(client: BlePsFtpClient, date: LocalDate): PolarSleepAnalysisResult {
         BleLogger.d(TAG, "readSleepData: $date")
-        return try {
-            val sleepFilePath = "$ARABICA_USER_ROOT_FOLDER${date.format(dateFormatter)}/${SLEEP_DIRECTORY}${SLEEP_PROTO}"
-            val response = client.request(
-                PftpRequest.PbPFtpOperation.newBuilder()
-                    .setCommand(PftpRequest.PbPFtpOperation.Command.GET)
-                    .setPath(sleepFilePath)
-                    .build()
-                    .toByteArray()
-            )
-            val proto = SleepanalysisResult.PbSleepAnalysisResult.parseFrom(response.toByteArray())
-            PolarSleepAnalysisResult(
-                PolarTimeUtils.pbLocalDateTimeToZonedDateTime(proto.sleepStartTime),
-                PolarTimeUtils.pbLocalDateTimeToZonedDateTime(proto.sleepEndTime),
-                PolarTimeUtils.pbSystemDateTimeToZonedDateTime(proto.lastModified),
-                proto.sleepGoalMinutes,
-                fromPbSleepwakePhasesListProto(proto.sleepwakePhasesList),
-                convertSnoozeTimeListToZonedDateTimeList(proto.snoozeTimeList),
-                if (proto.hasAlarmTime()) {
-                    PolarTimeUtils.pbLocalDateTimeToZonedDateTime(proto.alarmTime)
-                } else null,
-                proto.sleepStartOffsetSeconds ?: null,
-                proto.sleepEndOffsetSeconds ?: null,
-                if (proto.hasUserSleepRating()) {
-                    SleepRating.from(proto.userSleepRating.number)
-                } else null,
-                proto.recordingDevice.deviceId ?: null,
-                proto.batteryRanOut ?: null,
-                fromPbSleepCyclesList(proto.sleepCyclesList),
-                PolarTimeUtils.pbDateToLocalDate(proto.sleepResultDate) ?: null,
-                if (proto.hasOriginalSleepRange()) {
-                    fromPbOriginalSleepRange(proto.originalSleepRange)
-                } else null,
-                null
-            )
-        } catch (e: Throwable) {
-            BleLogger.e(TAG, "Failed to parse sleep data for $date: $e")
-            throw e
-        }
+        val sleepFilePath = "$ARABICA_USER_ROOT_FOLDER${dayDirectoryName(date)}$SLEEP_DIRECTORY$SLEEP_PROTO"
+        val response = client.request(
+            PftpRequest.PbPFtpOperation.newBuilder()
+                .setCommand(PftpRequest.PbPFtpOperation.Command.GET)
+                .setPath(sleepFilePath)
+                .build()
+                .toByteArray()
+        )
+        val proto = SleepanalysisResult.PbSleepAnalysisResult.parseFrom(response.toByteArray())
+        return PolarSleepAnalysisResult(
+            PolarTimeUtils.pbLocalDateTimeToZonedDateTime(proto.sleepStartTime),
+            PolarTimeUtils.pbLocalDateTimeToZonedDateTime(proto.sleepEndTime),
+            PolarTimeUtils.pbSystemDateTimeToZonedDateTime(proto.lastModified),
+            proto.sleepGoalMinutes,
+            fromPbSleepwakePhasesListProto(proto.sleepwakePhasesList),
+            convertSnoozeTimeListToZonedDateTimeList(proto.snoozeTimeList),
+            if (proto.hasAlarmTime()) {
+                PolarTimeUtils.pbLocalDateTimeToZonedDateTime(proto.alarmTime)
+            } else null,
+            proto.sleepStartOffsetSeconds ?: null,
+            proto.sleepEndOffsetSeconds ?: null,
+            if (proto.hasUserSleepRating()) {
+                SleepRating.from(proto.userSleepRating.number)
+            } else null,
+            proto.recordingDevice.deviceId ?: null,
+            proto.batteryRanOut ?: null,
+            fromPbSleepCyclesList(proto.sleepCyclesList),
+            PolarTimeUtils.pbDateToLocalDate(proto.sleepResultDate) ?: null,
+            if (proto.hasOriginalSleepRange()) {
+                fromPbOriginalSleepRange(proto.originalSleepRange)
+            } else null,
+            null
+        )
     }
 
     /**
@@ -87,7 +97,7 @@ internal object PolarSleepUtils {
         BleLogger.d(TAG, "readSleepSkinTemperatureResult: $date")
         return try {
             val result = sleepAnalysisResult
-            val sleepFilePath = "$ARABICA_USER_ROOT_FOLDER${date.format(dateFormatter)}/${NRST_DIRECTORY}${NRST_PROTO}"
+            val sleepFilePath = "$ARABICA_USER_ROOT_FOLDER${dayDirectoryName(date)}$NRST_DIRECTORY$NRST_PROTO"
             val response = client.request(
                 PftpRequest.PbPFtpOperation.newBuilder()
                     .setCommand(PftpRequest.PbPFtpOperation.Command.GET)
@@ -100,7 +110,9 @@ internal object PolarSleepUtils {
                 result.sleepSkinTemperatureResult = fromPbSleepSkinTemperatureResult(proto)
             }
             result
-        } catch (e: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             BleLogger.w(TAG, "Failed to read sleep skin temperature data for $date: $e")
             sleepAnalysisResult
         }

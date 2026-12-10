@@ -144,8 +144,26 @@ extension PolarBleApiImpl: PolarSleepApi {
 
     func getSleep(identifier: String, fromDate: Date, toDate: Date) async throws -> [PolarSleepData.PolarSleepAnalysisResult] {
         logApiCall("getSleep", ("identifier", identifier))
-        let guardToken = try apiCallGuard.acquire("getSleep", identifier)
+        return try await fetchSleepResults("getSleep", identifier: identifier, fromDate: fromDate, toDate: toDate)
+            .compactMap { outcome in
+                if case .available(_, let result) = outcome { return result }
+                return nil
+            }
+    }
+
+    func getSleepResults(identifier: String, fromDate: Date, toDate: Date) async throws -> [PolarSleepFetchResult] {
+        logApiCall("getSleepResults", ("identifier", identifier))
+        if fromDate > toDate {
+            try Task.checkCancellation()
+            return []
+        }
+        return try await fetchSleepResults("getSleepResults", identifier: identifier, fromDate: fromDate, toDate: toDate)
+    }
+
+    private func fetchSleepResults(_ callName: String, identifier: String, fromDate: Date, toDate: Date) async throws -> [PolarSleepFetchResult] {
+        let guardToken = try apiCallGuard.acquire(callName, identifier)
         defer { apiCallGuard.release(guardToken) }
+        try Task.checkCancellation()
         if fromDate > toDate {
             throw PolarErrors.invalidArgument(description: "toDate cannot be smaller than fromDate.")
         }
@@ -153,29 +171,49 @@ extension PolarBleApiImpl: PolarSleepApi {
         guard let client = session.fetchGattClient(BlePsFtpClient.PSFTP_SERVICE) as? BlePsFtpClient else {
             throw PolarErrors.serviceNotFound
         }
-        var datesList = [Date]()
         let calendar = Calendar.current
-        var currentDate = fromDate
-        if fromDate == toDate {
-            datesList.append(fromDate)
-        } else {
-            while currentDate <= toDate {
-                datesList.append(currentDate)
-                guard let next = calendar.date(byAdding: .day, value: 1, to: currentDate) else { break }
-                currentDate = next
-            }
-        }
-        var sleepDataList: [PolarSleepData.PolarSleepAnalysisResult] = []
-        for date in datesList {
+        let daySpan = calendar.dateComponents([.day], from: calendar.startOfDay(for: fromDate),
+                                              to: calendar.startOfDay(for: toDate)).day ?? 0
+        let dayDirectories: Set<String>?
+        if daySpan >= 7 {
             do {
-                let result = try await PolarSleepUtils.readSleepFromDayDirectory(client: client, date: date)
-                sleepDataList.append(result)
+                dayDirectories = try await PolarSleepUtils.listDayDirectories(client: client)
             } catch {
-                BleLogger.error("getSleep: giving up on date \(date) after retries, excluding it from the result: \(error)")
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                BleLogger.error("\(callName): could not list day directories; reading sleep results directly: \(error)")
+                dayDirectories = nil
             }
+        } else {
+            dayDirectories = nil
         }
-        // Filter out entries with nil sleepStartTime
-        return sleepDataList.filter { $0.sleepStartTime != nil }
+
+        var date = fromDate
+        var outcomes: [PolarSleepFetchResult] = []
+        while calendar.compare(date, to: toDate, toGranularity: .day) != .orderedDescending {
+            try Task.checkCancellation()
+            if let dayDirectories = dayDirectories, !dayDirectories.contains(PolarSleepUtils.dayDirectoryName(for: date)) {
+                outcomes.append(.notFound(date: date))
+            } else {
+                do {
+                    let result = try await PolarSleepUtils.readSleepFromDayDirectory(client: client, date: date)
+                    outcomes.append(.available(date: date, result: result))
+                } catch {
+                    try Task.checkCancellation()
+                    if error is CancellationError { throw error }
+                    if PolarSleepUtils.isFileNotFound(error) {
+                        outcomes.append(.notFound(date: date))
+                    } else {
+                        BleLogger.error("\(callName): could not read sleep data for \(date): \(error)")
+                        outcomes.append(.failure(date: date, cause: error))
+                    }
+                }
+            }
+            guard let next = calendar.date(byAdding: .day, value: 1, to: date), next > date else { break }
+            date = next
+        }
+        try Task.checkCancellation()
+        return outcomes
     }
 
     @available(*, deprecated, renamed: "getSleep(identifier:fromDate:toDate:)")

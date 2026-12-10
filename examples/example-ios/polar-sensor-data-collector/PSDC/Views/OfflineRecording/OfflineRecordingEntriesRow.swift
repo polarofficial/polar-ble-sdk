@@ -83,6 +83,8 @@ struct OfflineRecordingEntriesRow: View {
             return .cyan
         case .skinTemperature:
             return .indigo
+        case .derivedMeasurement:
+            return .purple
         }
     }
 }

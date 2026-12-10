@@ -17,4 +17,5 @@ struct ActivityRecordingData: Identifiable {
     var activityType: PolarActivityDataType = PolarActivityDataType.NONE
     var caloriesType: CaloriesType = .activity
     var data:String = ""
+    var sleepStatuses: [String] = []
 }

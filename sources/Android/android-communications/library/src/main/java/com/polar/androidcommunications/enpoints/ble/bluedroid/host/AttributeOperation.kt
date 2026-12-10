@@ -1,6 +1,8 @@
 package com.polar.androidcommunications.enpoints.ble.bluedroid.host
 
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import kotlinx.coroutines.Job
 
 class AttributeOperation : Comparable<AttributeOperation> {
     override fun compareTo(another: AttributeOperation): Int {
@@ -34,6 +36,11 @@ class AttributeOperation : Comparable<AttributeOperation> {
         private set
     var isWithResponse: Boolean = false
         private set
+    internal var awaitingCallback = false
+    internal var completionInProgress = false
+    internal var descriptor: BluetoothGattDescriptor? = null
+    internal var retryJob: Job? = null
+    internal var retryDiscarded: (() -> Unit)? = null
 
     internal constructor(
         attributeOperation: AttributeOperationCommand,

@@ -95,6 +95,51 @@ final class CBScannerTest: XCTestCase {
         XCTAssertFalse(sut.isScanning)
     }
 
+    // MARK: - Nearby discovery
+
+    func testNearbyResultsReplayOnlyConnectedSessions() {
+        let connected = BleDeviceSession(UUID())
+        connected.state = .sessionOpen
+        let disconnectedStates: [BleDeviceSession.DeviceSessionState] = [
+            .sessionClosed, .sessionOpening, .sessionOpenPark, .sessionClosing
+        ]
+        let disconnected = disconnectedStates.map { state -> BleDeviceSession in
+            let session = BleDeviceSession(UUID())
+            session.state = state
+            return session
+        }
+        var received: [UUID] = []
+
+        sut.nearbyResults(knownSessions: disconnected + [connected])
+            .sink { received.append($0.address) }
+            .store(in: &cancellables)
+
+        XCTAssertEqual(received, [connected.address])
+    }
+
+    func testRestartedNearbyScanWaitsForAdvertisementFromReconnectingDevice() {
+        let session = BleDeviceSession(UUID())
+        session.state = .sessionOpen
+        var received: [UUID] = []
+        let firstScan = sut.nearbyResults(knownSessions: [session])
+            .sink { received.append($0.address) }
+        XCTAssertEqual(received, [session.address])
+        firstScan.cancel()
+
+        session.state = .sessionOpening
+        received.removeAll()
+        sut.nearbyResults(knownSessions: [session])
+            .sink { received.append($0.address) }
+            .store(in: &cancellables)
+        XCTAssertTrue(received.isEmpty)
+
+        sut.scanSubject.send((session: session, isAdvertisement: false))
+        XCTAssertTrue(received.isEmpty)
+
+        sut.scanSubject.send((session: session, isAdvertisement: true))
+        XCTAssertEqual(received, [session.address])
+    }
+
     // MARK: - scanningNeeded()
 
     func testScanningNeededFalseWithNoSessionsAndNoObservers() {

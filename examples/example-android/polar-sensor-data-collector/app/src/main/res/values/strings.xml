@@ -1,5 +1,11 @@
 <resources>
     <string name="app_name">PSDC</string>
+    <string name="automatic_hr_category">Heart rate</string>
+    <string name="automatic_hr_title">Automatic HR notifications</string>
+    <string name="automatic_hr_summary">When off, HR notifications are enabled only for active HR streams and automatic HR callbacks are disabled. Applies to all devices.</string>
+    <string name="automatic_hr_restart_title">Restart required</string>
+    <string name="automatic_hr_restart_active_on">Currently on. To apply, fully stop and reopen the app. A foreground service can keep it running; force stopping the app also interrupts active sessions.</string>
+    <string name="automatic_hr_restart_active_off">Currently off. To apply, fully stop and reopen the app. A foreground service can keep it running; force stopping the app also interrupts active sessions.</string>
     <string name="start_streaming">Start streaming</string>
     <string name="stop_streaming">Stop streaming</string>
     <string name="online_hr_charger_warning">Device connected to charger. HR streaming may be interrupted.</string>
@@ -211,7 +217,14 @@
 
     <!-- Firmware update -->
     <string name="do_firmware_update">Do firmware update</string>
-    <string name="do_firmware_update_custom_url">Custom URL</string>
+    <string name="do_firmware_update_custom_url">Custom FW package URL</string>
+    <string name="firmware_update_api_url">Firmware API URL</string>
+    <string name="firmware_update_api_url_change">Change base URL</string>
+    <string name="firmware_update_api_url_current">Current base URL: %1$s</string>
+    <string name="firmware_update_api_url_default">Polar production (default)</string>
+    <string name="firmware_update_api_url_description">Enter the HTTPS base URL for firmware update checks, not a firmware file URL. Leave blank to use Polar production.</string>
+    <string name="firmware_update_api_url_invalid">Enter a valid HTTPS base URL without credentials, a query, or a fragment.</string>
+    <string name="firmware_update_api_url_save">Save</string>
     <string name="enter_firmware_url">Enter firmware URL</string>
     <string name="firmware_update">Firmware update</string>
     <string name="enter_the_url_for_firmware_update">Enter the URL for firmware update</string>
@@ -220,6 +233,7 @@
     <string name="firmware_update_error_occurred">Error occurred when starting FWU: </string>
     <string name="cancel">Cancel</string>
     <string name="firmware_update_available">Firmware update available: %1$s</string>
+    <string name="firmware_update_checking">Checking for firmware updates…</string>
     <string name="firmware_update_check_failed">Firmware update check failed</string>
     <string name="firmware_update_mandatory">This is mandatory update</string>
     <string name="firmware_update_optional">This is optional update</string>
@@ -284,6 +298,14 @@
     <string name="sensor_initiated_security_mode_enable">Enable sensor initiated security mode</string>
     <string name="sensor_initiated_security_mode_disable">Disable sensor initiated security mode</string>
 
+    <string name="device_security_mode_unknown">Device security mode</string>
+    <string name="device_security_mode_open">Device security mode: Open write acknowledged</string>
+    <string name="device_security_mode_secure">Device security mode: Secure write acknowledged</string>
+    <string name="device_security_mode_loading">Setting device security mode…</string>
+    <string name="device_security_mode_set_open">Set Open</string>
+    <string name="device_security_mode_set_secure">Set Secure</string>
+    <string name="device_security_mode_set_failed">Could not set device security mode</string>
+
     <!-- Activity Recording -->
     <string name="active_time_result_text">"Active time result"</string>
     <string name="steps_analysis_result_text">"Steps analysis result"</string>
@@ -293,6 +315,12 @@
     <string name="title_data_viewer">Loaded data</string>
     <string name="activity_data_share">Share</string>
     <string name="activity_data_view">View</string>
+    <string name="activity_data_share_subject">Recorded %1$s data</string>
+    <string name="activity_data_fetched_in">Data fetched in %1$d ms</string>
+    <string name="activity_sleep_results_by_date">Sleep results by date</string>
+    <string name="activity_data_preview_date" translatable="false">** not implemented yet **</string>
+    <string name="activity_data_preview_failure" translatable="false">Recording fetch failed</string>
+    <string name="activity_data_preview_exception" translatable="false">Some exception</string>
 
     <!-- Data view -->
     <string name="data_wait">Loading data from file, please wait</string>
@@ -588,4 +616,39 @@
     <string name="disconnect_guidance_retry_connection">The connection to %1$s was interrupted. Keep the device nearby and powered on, then reconnect.</string>
     <string name="disconnect_guidance_none">Connection to %1$s was lost. Keep the device nearby and powered on, then reconnect.</string>
 
+    <string name="configure_device_alarms">Configure Device Alarms</string>
+    <string name="device_alarms_title">Device alarms</string>
+    <string name="device_alarms_add">Add alarm</string>
+    <string name="device_alarms_edit">Edit</string>
+    <string name="device_alarms_remove">Remove</string>
+    <string name="device_alarms_close">Close</string>
+    <string name="device_alarms_save">Save</string>
+    <string name="device_alarms_cancel">Cancel</string>
+    <string name="device_alarms_empty">No alarms set</string>
+    <string name="device_alarms_loading">Reading alarms from device…</string>
+    <string name="device_alarms_enabled">Enabled</string>
+    <string name="device_alarms_once">Once</string>
+    <string name="device_alarms_daily">Daily</string>
+    <string name="device_alarms_weekdays">Selected days</string>
+    <string name="device_alarms_off">off</string>
+    <string name="device_alarms_select_day">Select at least one day</string>
+    <string name="device_alarms_observe_failed">Cannot read device alarms</string>
+    <string name="device_alarms_add_failed">Cannot add alarm</string>
+    <string name="device_alarms_edit_failed">Cannot edit alarm</string>
+    <string name="device_alarms_remove_failed">Cannot remove alarm</string>
+    <string name="device_alarms_not_supported">The device does not support alarms</string>
+    <string name="device_alarms_day_monday">Monday</string>
+    <string name="device_alarms_day_monday_short">Mon</string>
+    <string name="device_alarms_day_tuesday">Tuesday</string>
+    <string name="device_alarms_day_tuesday_short">Tue</string>
+    <string name="device_alarms_day_wednesday">Wednesday</string>
+    <string name="device_alarms_day_wednesday_short">Wed</string>
+    <string name="device_alarms_day_thursday">Thursday</string>
+    <string name="device_alarms_day_thursday_short">Thu</string>
+    <string name="device_alarms_day_friday">Friday</string>
+    <string name="device_alarms_day_friday_short">Fri</string>
+    <string name="device_alarms_day_saturday">Saturday</string>
+    <string name="device_alarms_day_saturday_short">Sat</string>
+    <string name="device_alarms_day_sunday">Sunday</string>
+    <string name="device_alarms_day_sunday_short">Sun</string>
 </resources>

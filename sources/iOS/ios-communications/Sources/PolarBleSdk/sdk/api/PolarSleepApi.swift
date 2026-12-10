@@ -2,6 +2,23 @@
 
 import Foundation
 
+/// The outcome of fetching the primary sleep result for a requested device date.
+public enum PolarSleepFetchResult {
+    /// The sleep result was read successfully. Optional skin temperature data may be absent.
+    case available(date: Date, result: PolarSleepData.PolarSleepAnalysisResult)
+    /// The result file or its directory was absent according to the device's read response or directory listing.
+    case notFound(date: Date)
+    /// The result could not be fetched or decoded. This does not establish that the file is absent.
+    case failure(date: Date, cause: Error)
+
+    /// The requested device date associated with this outcome.
+    public var date: Date {
+        switch self {
+        case .available(let date, _), .notFound(let date), .failure(let date, _): return date
+        }
+    }
+}
+
 /// Sleep recording status reported by the device.
 public enum PolarSleepRecordingStatus {
     /// Sleep recording is on.
@@ -46,8 +63,19 @@ public protocol PolarSleepApi {
     /// - Returns: Publisher stream
     func stopSleepRecording(identifier: String) async throws
     
-    /// - Returns: Publisher emitting an array of `PolarSleepData` for the specified period.
+    /// Returns only successfully read sleep data. Use ``getSleepResults(identifier:fromDate:toDate:)``
+    /// to distinguish missing files from read failures.
     func getSleep(identifier: String, fromDate: Date, toDate: Date) async throws -> [PolarSleepData.PolarSleepAnalysisResult]
+
+    /// Fetches sleep results for each day in an inclusive range, using the SDK's local calendar.
+    /// The previous night's result is stored under the date the sleep window ends.
+    /// A `.notFound` result only confirms absence at the time of the request. For Sleep Plus Stages,
+    /// check after 18:00 in the device's local time on the requested date before treating the result
+    /// as unavailable for that sleep window. Absence does not reveal why the result is missing.
+    /// - Requires SDK feature(s): `PolarBleSdkFeature.feature_polar_sleep_data`
+    /// - Returns: One outcome per requested date, in ascending order, or an empty list if `fromDate` is after `toDate`.
+    /// - Throws: If the operation cannot start or the task is cancelled.
+    func getSleepResults(identifier: String, fromDate: Date, toDate: Date) async throws -> [PolarSleepFetchResult]
 
     /// - Deprecated: Use ``getSleep(identifier:fromDate:toDate:)`` instead.
     @available(*, deprecated, renamed: "getSleep(identifier:fromDate:toDate:)")

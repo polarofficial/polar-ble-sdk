@@ -16,6 +16,13 @@ public enum PolarDeviceDataType: CaseIterable {
     case temperature
     case pressure
     case skinTemperature
+    /// Derived measurement, for example derived ACC.
+    ///
+    /// `getOfflineRecordingStatus` uses this type to report an active derived offline recording.
+    /// Use `startDerivedOfflineRecording` and `stopDerivedOfflineRecording` to control the recording.
+    /// `startOfflineRecording` does not support this type. Online streaming and settings requests
+    /// do not support this type and throw `PolarErrors.operationNotSupported`.
+    case derivedMeasurement
 }
 
 /// Features available in Polar BLE SDK library
@@ -88,7 +95,10 @@ public enum PolarBleSdkFeature: CaseIterable {
 
     /// Feature to configure watch face complications on PolarOS watches.
     case feature_polar_watch_faces_configuration
-    
+
+    /// Feature to read and configure device alarms.
+    case feature_polar_alarm
+
     /// Feature to receive telemetry data from Polar devices.
     case feature_telemetry_data_streaming
 }
@@ -235,7 +245,7 @@ public typealias PolarPpiData = (timeStamp: UInt64, samples: [(timeStamp: UInt64
 public typealias PolarRecordingStatus = (ongoing: Bool, entryId: String, supported: Bool)
 
 /// API.
-public protocol PolarBleApi: PolarOfflineRecordingApi, PolarOnlineStreamingApi, PolarH10OfflineExerciseApi, PolarSdkModeApi, PolarFirmwareUpdateApi, PolarActivityApi, PolarTemperatureApi, PolarSleepApi, PolarTrainingSessionApi, PolarDeviceToHostNotificationsApi, PolarBleLowLevelApi, PolarRestServiceApi, PolarOfflineExerciseV2Api, PolarTestApi, PolarWatchFaceApi, PolarDerivedMeasurementApi, PolarLoggingApi, PolarDeviceTelemetryApi {
+public protocol PolarBleApi: PolarOfflineRecordingApi, PolarOnlineStreamingApi, PolarH10OfflineExerciseApi, PolarSdkModeApi, PolarFirmwareUpdateApi, PolarActivityApi, PolarTemperatureApi, PolarSleepApi, PolarAlarmApi, PolarTrainingSessionApi, PolarDeviceToHostNotificationsApi, PolarBleLowLevelApi, PolarRestServiceApi, PolarOfflineExerciseV2Api, PolarTestApi, PolarWatchFaceApi, PolarDerivedMeasurementApi, PolarLoggingApi, PolarDeviceTelemetryApi {
 
     /// remove all known devices, which are not in use
     ///
@@ -263,6 +273,9 @@ public protocol PolarBleApi: PolarOfflineRecordingApi, PolarOnlineStreamingApi, 
     
     /// Request a connection to a Polar device. Invokes `PolarBleApiObservers` polarDeviceConnected.
     ///
+    /// If the device is connected already, for example when the system restored the connection after the app restarted,
+    /// `connectToDevice` sends the `deviceConnected` and device feature readiness callbacks again.
+    ///
     /// - Requires SDK feature(s): None (core API).
     /// - Parameter identifier: Polar device id printed on the sensor/device or UUID.
     /// - Throws: InvalidArgument if identifier is invalid polar device id or invalid uuid
@@ -279,12 +292,20 @@ public protocol PolarBleApi: PolarOfflineRecordingApi, PolarOnlineStreamingApi, 
     
     /// Start searching for Polar device(s).
     ///
+    /// On iOS, the search reports devices connected to the SDK, matching devices connected
+    /// at the system level, and devices that advertise during the search.
+    /// A disconnected device is not reported based on a cached entry alone.
+    ///
     /// - Requires SDK feature(s): None (core API).
     /// - Returns: `AsyncThrowingStream` emitting `PolarDeviceInfo` for every new Polar device found.
     ///
     func searchForDevice() -> AsyncThrowingStream<PolarDeviceInfo, Error>
 
     /// Start searching for compatible device(s) with a given device name prefix.
+    ///
+    /// On iOS, the search reports devices connected to the SDK, matching devices connected
+    /// at the system level, and devices that advertise during the search.
+    /// A disconnected device is not reported based on a cached entry alone.
     ///
     /// - Requires SDK feature(s): None (core API).
     /// - Parameter withRequiredDeviceNamePrefix: Returned devices are filtered based on the given device name prefix. Pass `nil` to return all devices. Default: `"Polar"`
@@ -293,10 +314,14 @@ public protocol PolarBleApi: PolarOfflineRecordingApi, PolarOnlineStreamingApi, 
     @available(*, deprecated, message: "Use searchForDevice(withNameContaining: String) instead.")
     func searchForDevice(withRequiredDeviceNamePrefix: String?) -> AsyncThrowingStream<PolarDeviceInfo, Error>
     
-    /// Start searching for compatible device(s) with a given device name prefix.
+    /// Start searching for compatible device(s) with a name that contains the given text.
+    ///
+    /// On iOS, the search reports devices connected to the SDK, matching devices connected
+    /// at the system level, and devices that advertise during the search.
+    /// A disconnected device is not reported based on a cached entry alone.
     ///
     /// - Requires SDK feature(s): None (core API).
-    /// - Parameter withNameContaining: Returned devices are filtered based on the given device name prefix. Pass `nil` to return all devices. Default: `"Polar"`
+    /// - Parameter withNameContaining: Pass `nil` to skip name filtering. Default: `"Polar"`.
     /// - Returns: `AsyncThrowingStream` emitting `PolarDeviceInfo` for every new device found.
     ///
     func searchForDevice(withNameContaining: String?) -> AsyncThrowingStream<PolarDeviceInfo, Error>
@@ -514,6 +539,8 @@ public protocol PolarBleApi: PolarOfflineRecordingApi, PolarOnlineStreamingApi, 
     func setPolarUserDeviceSettings(_ identifier: String, polarUserDeviceSettings: PolarUserDeviceSettings) async throws
 
     /// Delete data [PolarStoredDataType] from a device.
+    /// For `.AUTO_SAMPLE`, a non-nil cutoff also removes successfully downloaded files that cannot
+    /// be decoded or have no valid date. A nil cutoff leaves `.AUTO_SAMPLE` files unchanged.
     ///
     /// - Requires SDK feature(s): `PolarBleSdkFeature.feature_polar_device_control`
     /// - Parameters:
@@ -620,6 +647,17 @@ public protocol PolarBleApi: PolarOfflineRecordingApi, PolarOnlineStreamingApi, 
     ///
     func setMultiBLEConnectionMode(identifier: String, enable: Bool) async throws
     
+    /// Set the device security mode on a supported, connected device.
+    ///
+    /// - Requires SDK feature(s): `PolarBleSdkFeature.feature_polar_features_configuration_service`
+    /// - Parameters:
+    ///   - identifier: Polar device id or UUID
+    ///   - secure: `true` for Secure mode, `false` for Open mode.
+    /// - Throws: `PolarErrors.operationNotSupported` if the device explicitly reports that the command
+    ///   is unsupported, or `PolarErrors.securityModeWriteFailed` for a mismatched response or any other
+    ///   device rejection. Connection and transport errors propagate unchanged.
+    func setSecurityMode(identifier: String, secure: Bool) async throws
+
     /// Request Sensor Initiated Security Mode status from device.
     ///
     /// - Requires SDK feature(s): `PolarBleSdkFeature.feature_polar_features_configuration_service`

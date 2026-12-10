@@ -61,6 +61,8 @@ public protocol PolarOnlineStreamingApi {
     
     /// Start heart rate stream. Heart rate stream is stopped if the connection is closed,
     /// error occurs or stream is disposed.
+    /// When automatic heart rate notifications are disabled in ``PolarBleSdkOptions``,
+    /// the first stream enables notifications and the last stream disables them.
     ///
     /// - Requires SDK feature(s): `PolarBleSdkFeature.feature_hr`
     ///
@@ -186,7 +188,8 @@ public protocol PolarOnlineStreamingApi {
     ///   - onError: see `PolarErrors` for possible errors invoked
     func stopStreaming(_ identifier: String, type: PmdMeasurementType) async throws
 
-    /// Stops heart rate stream.
+    /// Stops all heart rate streams for the device. When automatic heart rate notifications
+    /// are disabled, this waits for the notification disable request to complete.
     ///
     /// - Requires SDK feature(s): `PolarBleSdkFeature.feature_polar_online_streaming`
     /// - Parameters:

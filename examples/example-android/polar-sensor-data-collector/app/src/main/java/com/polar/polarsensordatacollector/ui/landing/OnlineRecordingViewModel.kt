@@ -22,6 +22,7 @@ import com.polar.sdk.api.errors.PolarDeviceDisconnected
 import com.polar.sdk.api.model.*
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -185,6 +186,7 @@ class OnlineRecordingViewModel @Inject constructor(
 
     private val streamsToRestart: MutableSet<PolarBleApi.PolarDeviceDataType> =
         EnumSet.noneOf(PolarBleApi.PolarDeviceDataType::class.java)
+    private var restartJob: Job? = null
 
     private val _uiAvailableOnlineStreamDataTypesState = MutableStateFlow(AvailableOnlineStreamDataState())
     val uiAvailableOnlineStreamDataTypesState: StateFlow<AvailableOnlineStreamDataState> = _uiAvailableOnlineStreamDataTypesState.asStateFlow()
@@ -346,26 +348,47 @@ class OnlineRecordingViewModel @Inject constructor(
                 .collect { deviceConnectionState ->
                     when (deviceConnectionState) {
                         is DeviceConnectionState.DeviceDisconnecting -> {
+                            discardPendingRestarts()
                             viewModelScope.launch {
                                 finalizeCollector()
                             }
                         }
                         is DeviceConnectionState.DeviceConnected -> {
-                            val toRestart = synchronized(streamsToRestart) {
-                                streamsToRestart.toList().also { streamsToRestart.clear() }
-                            }
-                            if (toRestart.isNotEmpty()) {
-                                viewModelScope.launch {
-                                    val (ready, failed) = toRestart.partition { waitForFeatureReady(it) }
-                                    failed.forEach { showError(disconnectGuidance(it)) }
-                                    // A stream that does not restart leaves its file open. Close all files.
-                                    // The streams that are ready then start new files.
-                                    if (failed.isNotEmpty()) finalizeCollector()
-                                    ready.forEach { startStream(it) }
+                            val job = synchronized(streamsToRestart) {
+                                if (streamsToRestart.isEmpty() || restartJob?.isActive == true) {
+                                    null
+                                } else {
+                                    viewModelScope.launch(start = CoroutineStart.LAZY) {
+                                        val toRestart = synchronized(streamsToRestart) { streamsToRestart.toList() }
+                                        val (ready, failed) = toRestart.partition { waitForFeatureReady(it) }
+                                        currentCoroutineContext().ensureActive()
+                                        if (failed.isNotEmpty()) {
+                                            failed.forEach { showError(disconnectGuidance(it)) }
+                                            finalizeCollector()
+                                        }
+                                        finalizeJob?.join()
+                                        val context = currentCoroutineContext()
+                                        synchronized(streamsToRestart) {
+                                            context.ensureActive()
+                                            streamsToRestart.removeAll(toRestart.toSet())
+                                            ready.forEach { startStreamNow(it) }
+                                        }
+                                    }.also { restartJob = it }
                                 }
+                            }
+                            job?.start()
+                        }
+                        is DeviceConnectionState.DeviceConnecting -> {
+                            synchronized(streamsToRestart) {
+                                restartJob?.cancel()
+                                restartJob = null
                             }
                         }
                         is DeviceConnectionState.DeviceNotConnected -> {
+                            synchronized(streamsToRestart) {
+                                restartJob?.cancel()
+                                restartJob = null
+                            }
                             // Device fully disconnected (not just a transient reconnect-capable
                             // "disconnecting" state). The View/Share icons for this device's
                             // recordings are no longer relevant, so clear them.
@@ -506,6 +529,8 @@ class OnlineRecordingViewModel @Inject constructor(
     // The user chooses the streams now. Drop any pending restart from an earlier connection error.
     // Return true if a restart was pending.
     private fun discardPendingRestarts(): Boolean = synchronized(streamsToRestart) {
+        restartJob?.cancel()
+        restartJob = null
         streamsToRestart.isNotEmpty().also { streamsToRestart.clear() }
     }
 

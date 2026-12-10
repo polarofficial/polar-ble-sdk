@@ -86,7 +86,7 @@ class PolarServiceClientUtils {
     func sessionHrClientReady(_ identifier: String) throws -> BleDeviceSession {
         let session = try sessionServiceReady(identifier, service: BleHrClient.HR_SERVICE)
         if let client = session.fetchGattClient(BleHrClient.HR_SERVICE) as? BleHrClient,
-           client.isCharacteristicNotificationEnabled(BleHrClient.HR_MEASUREMENT) {
+           client.isReadyForStreaming() {
             return session
         }
         throw PolarErrors.notificationNotEnabled

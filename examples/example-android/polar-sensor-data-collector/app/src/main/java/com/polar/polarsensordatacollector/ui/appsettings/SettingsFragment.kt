@@ -18,6 +18,7 @@ import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceManager
 import androidx.preference.SwitchPreferenceCompat
 import com.polar.polarsensordatacollector.R
+import com.polar.polarsensordatacollector.di.PolarBleSdkModule
 import dagger.hilt.android.AndroidEntryPoint
 import java.io.File
 import java.io.FileOutputStream
@@ -27,6 +28,17 @@ import java.io.IOException
 class SettingsFragment : PreferenceFragmentCompat() {
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         setPreferencesFromResource(R.xml.root_preferences, rootKey)
+        val automaticHr: SwitchPreferenceCompat? = findPreference(PolarBleSdkModule.AUTOMATIC_HR_KEY)
+        val restartRequired: Preference? = findPreference("automatic_hr_restart_required")
+        val activeAutomaticHr = PolarBleSdkModule.activeAutomaticHr(requireContext())
+        restartRequired?.isVisible = automaticHr?.isChecked != activeAutomaticHr
+        restartRequired?.summary = getString(
+            if (activeAutomaticHr) R.string.automatic_hr_restart_active_on else R.string.automatic_hr_restart_active_off
+        )
+        automaticHr?.setOnPreferenceChangeListener { _, newValue ->
+            restartRequired?.isVisible = (newValue as Boolean) != activeAutomaticHr
+            true
+        }
         val backUpLocation: Preference? = findPreference(getString(R.string.back_up_location))
         val backUpEnabled: SwitchPreferenceCompat? = findPreference(getString(R.string.back_up_enabled))
 

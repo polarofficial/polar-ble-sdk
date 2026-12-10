@@ -3,6 +3,10 @@ package com.polar.sdk.impl.utils
 import com.polar.androidcommunications.api.ble.BleDeviceListener
 import com.polar.androidcommunications.api.ble.BleLogger
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpClient
+import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpProtocolError
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.ByteArrayInputStream
 import java.io.File
 import protocol.PftpRequest
@@ -95,11 +99,15 @@ class PolarBackupManager(private val client: BlePsFtpClient) {
                 BleLogger.d(TAG, "Backing up line: $line")
                 try {
                     backupDirectory(line)
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: Throwable) {
                     BleLogger.e(TAG, "Failed to backup line: $line, error: $error")
                     emptyList()
                 }
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (it: Throwable) {
             BleLogger.e(TAG, "Failed to get backup content, error: $it")
             emptyList()
@@ -111,46 +119,85 @@ class PolarBackupManager(private val client: BlePsFtpClient) {
      * @param backupFiles List of BackupFileData to be restored.
      */
     suspend fun restoreBackup(identifier: String, backupFiles: List<BackupFileData>, listener: BleDeviceListener?) {
+        val failures = mutableListOf<Exception>()
         backupFiles.forEach {
             BleLogger.d(TAG, "Restoring backup file: ${it.directory} + ${it.fileName}")
         }
         for (backupFileData in backupFiles) {
-            val segments = backupFileData.directory
-                .split("/")
-                .filter { it.isNotEmpty() }
-
-            val createdFolders = mutableListOf<String>()
-            val paths = (1..segments.size).map { i ->
-                "/" + segments.subList(0, i).joinToString("/") + "/"
-            }.filter { it.startsWith(ARABICA_USER_ROOT_FOLDER) }
-            for (path in paths) {
-                if (listener != null) {
-                    if (!createdFolders.contains(path)) {
-                        createdFolders.add(path)
-                        PolarFileUtils.createFolder(
-                            identifier,
-                            path,
-                            listener,
-                            "Restoring backup folder"
-                        )
-                    }
-                } else {
-                    BleLogger.e(TAG, "BLE listener is null. Skipping folder creation.")
-                }
-            }
-            val header = PftpRequest.PbPFtpOperation.newBuilder()
-                .setCommand(PftpRequest.PbPFtpOperation.Command.PUT)
-                .setPath(backupFileData.directory + backupFileData.fileName)
-                .build().toByteArray()
-            val dataStream = ByteArrayInputStream(backupFileData.data)
-            BleLogger.d(TAG, "Sending PftpRequest: ${header.toString(Charsets.UTF_8)}")
             try {
-                client.write(header, dataStream).collect { }
+                val segments = backupFileData.directory
+                    .split("/")
+                    .filter { it.isNotEmpty() }
+
+                val createdFolders = mutableListOf<String>()
+                val paths = (1..segments.size).map { i ->
+                    "/" + segments.subList(0, i).joinToString("/") + "/"
+                }.filter { it.startsWith(ARABICA_USER_ROOT_FOLDER) }
+                for (path in paths) {
+                    if (listener != null) {
+                        if (!createdFolders.contains(path)) {
+                            createdFolders.add(path)
+                            PolarFileUtils.createFolder(
+                                identifier,
+                                path,
+                                listener,
+                                "Restoring backup folder"
+                            )
+                        }
+                    } else {
+                        BleLogger.e(TAG, "BLE listener is null. Skipping folder creation.")
+                    }
+                }
+                restoreFile(backupFileData)
                 BleLogger.d(TAG, "Successfully restored backup file: ${backupFileData.fileName}")
-            } catch (error: Throwable) {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 BleLogger.e(TAG, "Failed to restore backup file: ${backupFileData.fileName}, error: $error")
-                // continue with next file
+                failures.add(Exception("${backupFileData.directory}${backupFileData.fileName}: $error", error))
             }
+        }
+        if (failures.isNotEmpty()) {
+            throw Exception("Restore failed for ${failures.size} file(s): ${failures.joinToString { it.message.orEmpty() }}", failures.first()).apply {
+                failures.drop(1).forEach { addSuppressed(it) }
+            }
+        }
+    }
+
+    private suspend fun restoreFile(file: BackupFileData) {
+        val path = file.directory + file.fileName
+        val header = PftpRequest.PbPFtpOperation.newBuilder()
+            .setCommand(PftpRequest.PbPFtpOperation.Command.PUT)
+            .setPath(path)
+            .build().toByteArray()
+
+        repeat(2) { attempt ->
+            currentCoroutineContext().ensureActive()
+            try {
+                // A previous attempt has consumed its stream.
+                client.write(header, ByteArrayInputStream(file.data)).collect { }
+            } catch (error: PftpProtocolError) {
+                if (restoredFileMatches(path, file.data)) return
+                currentCoroutineContext().ensureActive()
+                if (attempt > 0) throw error
+                BleLogger.d(TAG, "Retrying interrupted backup restoration: $path")
+                return@repeat
+            }
+            // A successful retry must also prove that the entire file was written.
+            if (attempt > 0 && !restoredFileMatches(path, file.data)) {
+                throw PftpProtocolError("Restored backup does not match original: $path")
+            }
+            return
+        }
+    }
+
+    private suspend fun restoredFileMatches(path: String, expected: ByteArray): Boolean {
+        return try {
+            loadFile(path).contentEquals(expected)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            false
         }
     }
 
@@ -188,6 +235,8 @@ class PolarBackupManager(private val client: BlePsFtpClient) {
                                 name == subFolderToBackup
                             }.map { folder + it.name }
                         }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     BleLogger.e(TAG, "Error loading subdirectories: $rootPath, error: $e")
                     emptyList()
@@ -199,6 +248,8 @@ class PolarBackupManager(private val client: BlePsFtpClient) {
             path.isFolder() -> {
                 try {
                     backUpDirectories(loadSubDirectories(path))
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     BleLogger.e(TAG, "Error loading subdirectories: $path, error: $e")
                     emptyList()
@@ -212,6 +263,8 @@ class PolarBackupManager(private val client: BlePsFtpClient) {
                     val file = path.substringAfterLast(File.separator)
                     val filePath = path.substringBefore(file)
                     listOf(BackupFileData(data, filePath, file))
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (it: Throwable) {
                     BleLogger.e(TAG, "Error loading file: $path, error: $it")
                     emptyList()

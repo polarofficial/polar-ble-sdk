@@ -114,6 +114,14 @@ struct ActivityRecordingDetailsView: View {
                                     Spacer()
                                 }
                             }
+                            if bleSdkManager.activityRecordingData.activityType == .SLEEP,
+                               !bleSdkManager.activityRecordingData.sleepStatuses.isEmpty {
+                                Divider()
+                                Text("Sleep results by date").font(.headline)
+                                ForEach(bleSdkManager.activityRecordingData.sleepStatuses, id: \.self) { status in
+                                    Text(status).foregroundColor(.secondary)
+                                }
+                            }
                         }
                         .padding()
                     }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.google.protobuf.InvalidProtocolBufferException
 import com.polar.androidcommunications.api.ble.BleDeviceListener
 import com.polar.androidcommunications.api.ble.BleDeviceListener.BlePowerStateChangedCallback
 import com.polar.androidcommunications.api.ble.BleDeviceListener.BleSearchPreFilter
@@ -59,7 +60,10 @@ import com.polar.sdk.api.PolarBleDisconnectReason
 import com.polar.sdk.api.PolarBleDeviceCommand
 import com.polar.sdk.api.PolarBleRecoveryAction
 import com.polar.sdk.api.PolarBleApiDefaultImpl
+import com.polar.sdk.api.PolarBleSdkOptions
 import com.polar.sdk.api.PolarCompanionDeviceApi
+import com.polar.sdk.api.model.alarm.PolarAlarm
+import com.polar.sdk.api.model.alarm.PolarAlarmConfig
 import com.polar.sdk.api.PolarDerivedMeasurementApi
 import com.polar.sdk.api.PolarBleLowLevelApi
 import com.polar.sdk.api.PolarBleTelemetryApi
@@ -113,6 +117,7 @@ import com.polar.sdk.api.model.sleep.PolarNightlyRechargeData
 import com.polar.sdk.api.model.activity.PolarActiveTimeData
 import com.polar.sdk.api.model.activity.PolarCaloriesData
 import com.polar.sdk.api.model.sleep.PolarSleepData
+import com.polar.sdk.api.model.sleep.PolarSleepFetchResult
 import com.polar.sdk.api.model.sleep.PolarSleepRecordingStatus
 import com.polar.sdk.impl.utils.CaloriesType
 import com.polar.sdk.api.model.trainingsession.PolarTrainingSession
@@ -129,6 +134,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URI
+import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZonedDateTime
@@ -144,10 +150,12 @@ import com.polar.sdk.impl.utils.PolarServiceClientUtils.fetchSession
 import com.polar.sdk.impl.utils.PolarWatchFaceUtils
 import com.polar.sdk.api.model.PolarWatchFaceComplication
 import com.polar.sdk.api.model.PolarWatchFaceConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -167,12 +175,18 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * The default implementation of the Polar API
  * @Suppress
  */
-class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleSdkFeature>) : PolarBleApi(features), BlePowerStateChangedCallback, PolarTrainingSessionApi,
+class BDBleApiImpl private constructor(
+    context: Context,
+    features: Set<PolarBleSdkFeature>,
+    private val automaticallySubscribeToHrNotifications: Boolean
+) : PolarBleApi(features), BlePowerStateChangedCallback, PolarTrainingSessionApi,
     PolarBleLowLevelApi, PolarOfflineExerciseV2Api, PolarTestApi, PolarDerivedMeasurementApi, PolarBleTelemetryApi {
 
     // Created lazily because it needs `listener`, not yet set while this class initializes.
@@ -218,6 +232,7 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
     private lateinit var activityApiImpl: PolarActivityApiImpl
     private lateinit var testApiImpl: PolarTestApiImpl
     private lateinit var sleepApiImpl: PolarSleepApiImpl
+    private lateinit var alarmApiImpl: PolarAlarmApiImpl
     private lateinit var trainingSessionApiImpl: PolarTrainingSessionApiImpl
     private lateinit var offlineRecordingApiImpl: PolarOfflineRecordingApiImpl
     private lateinit var telemetryAvailabilityMap: MutableMap<String, MutableList<PolarDeviceTelemetryType>?>
@@ -270,6 +285,7 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
                 PolarBleSdkFeature.FEATURE_POLAR_FEATURES_CONFIGURATION_SERVICE -> clients.add(BlePfcClient::class.java)
                 PolarBleSdkFeature.FEATURE_POLAR_SPO2_TEST_DATA -> clients.add(BlePsFtpClient::class.java)
                 PolarBleSdkFeature.FEATURE_WATCH_FACES_CONFIGURATION -> clients.add(BlePsFtpClient::class.java)
+                PolarBleSdkFeature.FEATURE_POLAR_ALARM -> clients.add(BlePsFtpClient::class.java)
                 PolarBleSdkFeature.FEATURE_TELEMETRY -> clients.add(BleMdsClient::class.java)
                 PolarBleSdkFeature.FEATURE_COMPANION_DEVICE_MANAGEMENT -> {
                     // No BLE GATT client required.
@@ -317,6 +333,7 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
             activityApiImpl = PolarActivityApiImpl(it, apiCallGuard)
             testApiImpl = PolarTestApiImpl(it, apiCallGuard)
             sleepApiImpl = PolarSleepApiImpl(it, apiCallGuard)
+            alarmApiImpl = PolarAlarmApiImpl(it, apiCallGuard)
             trainingSessionApiImpl = PolarTrainingSessionApiImpl(it, apiCallGuard)
             offlineRecordingApiImpl = PolarOfflineRecordingApiImpl(it, apiCallGuard)
         }
@@ -411,13 +428,13 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         return try {
             return when (feature) {
                 PolarBleSdkFeature.FEATURE_POLAR_ONLINE_STREAMING -> {
-                    PolarServiceClientUtils.sessionHrClientReady(identifier, listener)
+                    PolarServiceClientUtils.sessionHrClientReady(identifier, listener, automaticallySubscribeToHrNotifications)
                     PolarServiceClientUtils.sessionPmdClientReady(identifier, listener)
                     true
                 }
 
                 PolarBleSdkFeature.FEATURE_HR -> {
-                    PolarServiceClientUtils.sessionHrClientReady(identifier, listener)
+                    PolarServiceClientUtils.sessionHrClientReady(identifier, listener, automaticallySubscribeToHrNotifications)
                     true
                 }
 
@@ -519,6 +536,11 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
                 }
 
                 PolarBleSdkFeature.FEATURE_WATCH_FACES_CONFIGURATION -> {
+                    PolarServiceClientUtils.sessionPsFtpClientReady(identifier, listener)
+                    true
+                }
+
+                PolarBleSdkFeature.FEATURE_POLAR_ALARM -> {
                     PolarServiceClientUtils.sessionPsFtpClientReady(identifier, listener)
                     true
                 }
@@ -1134,25 +1156,15 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
     override fun searchForDevice(withRequiredDeviceNamePrefix: String?): Flow<PolarDeviceInfo> {
         logApiCall("searchForDevice", "withRequiredDeviceNamePrefix" to withRequiredDeviceNamePrefix)
         val l = listener ?: return flow { throw PolarBleSdkInstanceException("PolarBleApi instance is shutdown") }
-        return l.search(true)
+        return l.searchForNearbyDevices()
             .filter { bleDeviceSession: BleDeviceSession ->
-                // Only show: actively connected (OPEN), waiting to reconnect (OPEN_PARK), or fully closed (CLOSED)
-                // Exclude: actively connecting (OPENING) or disconnecting (CLOSING) - these are transient states
-                val state = bleDeviceSession.sessionState
-                val isValidState = state == DeviceSessionState.SESSION_CLOSED || 
-                                   state == DeviceSessionState.SESSION_OPEN ||
-                                   state == DeviceSessionState.SESSION_OPEN_PARK
-                return@filter isValidState
-            }
-            .filter { bleDeviceSession: BleDeviceSession ->
-                // CRITICAL: validate device has real data - filter out phantom/stale entries with no name
+                // A connected peripheral may not have a name or device ID available.
                 val name = bleDeviceSession.advertisementContent.name ?: ""
                 val polarDeviceId = bleDeviceSession.polarDeviceId ?: ""
                 val hasValidName = name.isNotEmpty()
                 val hasValidId = polarDeviceId.isNotEmpty()
                 val hasValidAddress = bleDeviceSession.address != null
-                
-                return@filter hasValidName && hasValidId && hasValidAddress && 
+                return@filter hasValidName && hasValidId && hasValidAddress &&
                         (withRequiredDeviceNamePrefix == null || name.startsWith(withRequiredDeviceNamePrefix))
             }
             .map { bleDeviceSession: BleDeviceSession ->
@@ -1904,7 +1916,12 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         val bleHrClient = session.fetchClient(HR_SERVICE) as BleHrClient?
             ?: return flow { throw PolarServiceNotAvailable() }
         BleLogger.d(TAG, "start Hr online streaming. Device: $identifier")
-        return bleHrClient.observeHrNotifications(true)
+        val notifications = if (automaticallySubscribeToHrNotifications) {
+            bleHrClient.observeHrNotifications(true)
+        } else {
+            bleHrClient.observeHrNotificationsOnDemand()
+        }
+        return notifications
             .map { hrNotificationData: HrNotificationData ->
                 val sample = PolarHrData.PolarHrSample(
                     hrNotificationData.hrValue, 0, 0,
@@ -1922,7 +1939,11 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         val bleHrClient = session.fetchClient(HR_SERVICE) as BleHrClient?
             ?: throw PolarServiceNotAvailable()
         BleLogger.d(TAG, "Stop heart rate online streaming. Device: $identifier")
-        bleHrClient.stopObserveHrNotifications(true)
+        if (automaticallySubscribeToHrNotifications) {
+            bleHrClient.stopObserveHrNotifications(true)
+        } else {
+            bleHrClient.stopHrNotificationsOnDemand()
+        }
     }
 
     override fun startEcgStreaming(identifier: String, sensorSetting: PolarSensorSetting): Flow<PolarEcgData> {
@@ -2104,12 +2125,26 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         loggingApiImpl.setLogConfig(identifier, logConfig)
     }
 
-    override fun updateFirmware(identifier: String, firmwareUrl: String): Flow<FirmwareUpdateStatus> = flow {
+    private fun parseFmaBaseUrl(baseUrl: String): HttpUrl {
+        val url = baseUrl.toHttpUrlOrNull()
+        require(url != null && url.isHttps && url.encodedUsername.isEmpty() && url.encodedPassword.isEmpty() &&
+            url.encodedQuery == null && url.encodedFragment == null) {
+            "Firmware Update API base URL must be HTTPS without credentials, a query, or a fragment"
+        }
+        return if (url.encodedPath.endsWith('/')) url else url.newBuilder().addPathSegment("").build()
+    }
+
+    override fun updateFirmware(identifier: String, firmwareUrl: String): Flow<FirmwareUpdateStatus> =
+        updateFirmware(identifier, firmwareUrl, fmaBaseUrl = null)
+
+    override fun updateFirmwareWithFma(identifier: String, fmaBaseUrl: String): Flow<FirmwareUpdateStatus> =
+        updateFirmware(identifier, firmwareUrl = "", fmaBaseUrl = parseFmaBaseUrl(fmaBaseUrl))
+
+    private fun updateFirmware(identifier: String, firmwareUrl: String, fmaBaseUrl: HttpUrl?): Flow<FirmwareUpdateStatus> = flow {
         logApiCall("updateFirmware", "identifier" to identifier, "firmwareUrl" to firmwareUrl)
         val session = PolarServiceClientUtils.sessionPsFtpClientReady(identifier, listener)
         val hasH10FileSystem = getFileSystemType(session.polarDeviceType) == FileSystemType.H10_FILE_SYSTEM
         val client = session.fetchClient(BlePsFtpUtils.RFC77_PFTP_SERVICE) as BlePsFtpClient
-        sendInitializationAndStartSyncNotifications(identifier)
 
         val backupManager = PolarBackupManager(client)
         var backupList: List<PolarBackupManager.BackupFileData> = listOf()
@@ -2118,28 +2153,37 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         listener?.setAutomaticReconnection(true)
 
         var wasMultiConnectionEnabled = false
+        var firmwareSyncStarted = false
+        var restoreAttempted = false
+        var backupRestored = false
         try {
-            wasMultiConnectionEnabled = getMultiBLEConnectionMode(identifier)
-            if (wasMultiConnectionEnabled) {
-                setMultiBLEConnectionMode(identifier, false)
-                BleLogger.d(TAG, "Temporarily disabled multi-BLE connection for firmware update on $identifier")
+            // Track even a partially initialized session so failures still attempt cleanup.
+            firmwareSyncStarted = true
+            sendInitializationAndStartSyncNotifications(identifier)
+            try {
+                wasMultiConnectionEnabled = getMultiBLEConnectionMode(identifier)
+                if (wasMultiConnectionEnabled) {
+                    setMultiBLEConnectionMode(identifier, false)
+                    BleLogger.d(TAG, "Temporarily disabled multi-BLE connection for firmware update on $identifier")
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                BleLogger.e(TAG, "Failed to read/disable multi-BLE connection mode: ${ex.message}")
             }
-        } catch (ex: Exception) {
-            BleLogger.e(TAG, "Failed to read/disable multi-BLE connection mode: ${ex.message}")
-        }
 
-        val fwUrlProvider = if (firmwareUrl.isNotBlank()) {
-            PolarFirmwareAvailableInfo(
-                uri = firmwareUrl,
-                availableFwVersion = File(firmwareUrl).name,
-                mandatoryUpdate = null,
-                status = FirmwareUpdateStatus.PreparingDeviceForFwUpdate("Preparing for firmware update")
-            )
-        } else {
-            checkFirmwareUrlAvailability(client, identifier)
-        }
+            val fmaApi = if (firmwareUrl.isBlank()) firmwareUpdateApi(fmaBaseUrl) else null
+            val fwUrlProvider = if (fmaApi == null) {
+                PolarFirmwareAvailableInfo(
+                    uri = firmwareUrl,
+                    availableFwVersion = File(firmwareUrl).name,
+                    mandatoryUpdate = null,
+                    status = FirmwareUpdateStatus.PreparingDeviceForFwUpdate("Preparing for firmware update")
+                )
+            } else {
+                checkFirmwareUrlAvailability(client, identifier, fmaApi)
+            }
 
-        try {
             val availableVersionInfo = fwUrlProvider.availableFwVersion
             val url = fwUrlProvider.uri
             val updateStatus = fwUrlProvider.status ?: FirmwareUpdateStatus.FwUpdateFailed("Firmware update status unavailable")
@@ -2151,7 +2195,7 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
             }
             emit(updateStatus)
             emit(FirmwareUpdateStatus.FetchingFwUpdatePackage("Fetching firmware package to $firmwareVersionInfo"))
-            val firmwareFiles = getFirmwareUpdatePackage(url)
+            val firmwareFiles = getFirmwareUpdatePackage(url, fmaApi)
             if (firmwareFiles.isEmpty()) {
                 emit(FirmwareUpdateStatus.FwUpdateNotAvailable("Can not update, firmware files were not available"))
                 throw Throwable("Firmware files were not available")
@@ -2162,8 +2206,10 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
             }
             emit(FirmwareUpdateStatus.PreparingDeviceForFwUpdate("Performing factory reset"))
             doFactoryReset(identifier, true)
+            firmwareSyncStarted = false
             emit(FirmwareUpdateStatus.PreparingDeviceForFwUpdate("Reconnecting after factory reset"))
             waitDeviceSessionWithPftpToOpen(identifier, 6 * 60L, waitForDeviceDownSeconds = 10L)
+            firmwareSyncStarted = true
             sendInitializationAndStartSyncNotifications(identifier)
             try {
                 writeFirmwareToDevice(this, client, firmwareFiles)
@@ -2171,12 +2217,17 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
                 val t = if (error is RuntimeException && error.cause != null) error.cause!! else error
                 if (t !is BleDisconnected) throw t
             }
+            // The firmware reboot ends the previous sync session.
+            firmwareSyncStarted = false
             emit(FirmwareUpdateStatus.FinalizingFwUpdate("Reconnecting after updating to $firmwareVersionInfo"))
             waitDeviceSessionWithPftpToOpen(identifier, 6 * 60L, waitForDeviceDownSeconds = 10L)
             if (!hasH10FileSystem) {
+                firmwareSyncStarted = true
                 sendInitializationAndStartSyncNotifications(identifier)
                 emit(FirmwareUpdateStatus.FinalizingFwUpdate("Restoring backup on device"))
+                restoreAttempted = true
                 backupManager.restoreBackup(identifier, backupList, listener)
+                backupRestored = true
             }
             backupList = listOf()
             emit(FirmwareUpdateStatus.FinalizingFwUpdate("Setting device time"))
@@ -2190,30 +2241,67 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
                 emit(FirmwareUpdateStatus.FinalizingFwUpdate("Restarting and reconnecting"))
                 waitDeviceSessionWithPftpToOpen(identifier, 6 * 60L, waitForDeviceDownSeconds = 10L)
             }
+            firmwareSyncStarted = false
             emit(FirmwareUpdateStatus.FwUpdateCompletedSuccessfully("Firmware update to $firmwareVersionInfo completed successfully"))
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
-            if (!hasH10FileSystem) {
-                if (backupList.isNotEmpty()) {
+            if (!hasH10FileSystem && backupList.isNotEmpty() && !restoreAttempted) {
+                try {
                     BleLogger.e(TAG, "Error during updateFirmware() to $firmwareVersionInfo, restoring backup, error: $error")
+                    firmwareSyncStarted = true
                     sendInitializationAndStartSyncNotifications(identifier)
                     backupManager.restoreBackup(identifier, backupList, listener)
-                    sendTerminateAndStopSyncNotifications(identifier)
-                    emit(FirmwareUpdateStatus.FwUpdateFailed("Error during updateFirmware() to $firmwareVersionInfo, backup restored, error: $error"))
-                } else {
-                    emit(FirmwareUpdateStatus.FwUpdateFailed("Error during updateFirmware() to $firmwareVersionInfo, backup not available, error: $error"))
+                    backupRestored = true
+                } catch (restoreError: CancellationException) {
+                    throw restoreError
+                } catch (restoreError: Throwable) {
+                    BleLogger.e(TAG, "Backup recovery failed after firmware update error: $restoreError")
                 }
-            } else {
-                emit(FirmwareUpdateStatus.FwUpdateFailed("Error during updateFirmware() to $firmwareVersionInfo, error: $error"))
+            }
+            val backupDetails = if (hasH10FileSystem) "" else if (backupRestored) "backup restored, " else "backup not restored, "
+            emit(FirmwareUpdateStatus.FwUpdateFailed("Error during updateFirmware() to $firmwareVersionInfo, ${backupDetails}error: $error"))
+        } finally {
+            withContext(NonCancellable) {
+                if (firmwareSyncStarted) {
+                    cleanupFirmwareUpdateSession(identifier)
+                }
+                try {
+                    if (wasMultiConnectionEnabled) {
+                        setMultiBLEConnectionMode(identifier, true)
+                    }
+                } catch (ex: Exception) {
+                    BleLogger.e(TAG, "Failed to restore multi-BLE connection mode: ${ex.message}")
+                } finally {
+                    automaticReconnection?.let { listener?.setAutomaticReconnection(it) }
+                }
             }
         }
+    }
+
+    internal suspend fun cleanupFirmwareUpdateSession(identifier: String) {
+        val client = try {
+            PolarServiceClientUtils.sessionPsFtpClientReady(identifier, listener)
+                .fetchClient(BlePsFtpUtils.RFC77_PFTP_SERVICE) as? BlePsFtpClient
+        } catch (error: Exception) {
+            BleLogger.e(TAG, "Cannot clean up firmware update session: $error")
+            null
+        } ?: return
+
         try {
-            if (wasMultiConnectionEnabled) {
-                setMultiBLEConnectionMode(identifier, true)
-            }
-        } catch (ex: Exception) {
-            BleLogger.e(TAG, "Failed to restore multi-BLE connection mode: ${ex.message}")
+            client.sendNotification(
+                PftpNotification.PbPFtpHostToDevNotification.STOP_SYNC_VALUE,
+                PftpNotification.PbPFtpStopSyncParams.newBuilder().setCompleted(false).build().toByteArray()
+            )
+        } catch (error: Exception) {
+            BleLogger.e(TAG, "Failed to stop sync after firmware update failure: $error")
         }
-        automaticReconnection?.let { listener?.setAutomaticReconnection(it) }
+        // Terminate even when stopSync fails, without replacing the original update error.
+        try {
+            client.sendNotification(PftpNotification.PbPFtpHostToDevNotification.TERMINATE_SESSION_VALUE, null)
+        } catch (error: Exception) {
+            BleLogger.e(TAG, "Failed to terminate session after firmware update failure: $error")
+        }
     }
 
     override fun updateFirmware(identifier: String): Flow<FirmwareUpdateStatus> {
@@ -2221,12 +2309,18 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         return updateFirmware(identifier, firmwareUrl = "")
     }
 
-    override fun checkFirmwareUpdate(identifier: String): Flow<CheckFirmwareUpdateStatus> = flow {
+    override fun checkFirmwareUpdate(identifier: String): Flow<CheckFirmwareUpdateStatus> =
+        checkFirmwareUpdate(identifier, fmaBaseUrl = null)
+
+    override fun checkFirmwareUpdate(identifier: String, fmaBaseUrl: String): Flow<CheckFirmwareUpdateStatus> =
+        checkFirmwareUpdate(identifier, parseFmaBaseUrl(fmaBaseUrl))
+
+    private fun checkFirmwareUpdate(identifier: String, fmaBaseUrl: HttpUrl?): Flow<CheckFirmwareUpdateStatus> = flow {
         logApiCall("checkFirmwareUpdate", "identifier" to identifier)
         val session = PolarServiceClientUtils.sessionPsFtpClientReady(identifier, listener)
         val client = session.fetchClient(BlePsFtpUtils.RFC77_PFTP_SERVICE) as? BlePsFtpClient
             ?: throw PolarServiceNotAvailable()
-        val availableInfo = checkFirmwareUrlAvailability(client, identifier)
+        val availableInfo = checkFirmwareUrlAvailability(client, identifier, firmwareUpdateApi(fmaBaseUrl))
         val availableVersion = availableInfo.availableFwVersion
         val firmwareStatus = availableInfo.status ?: FirmwareUpdateStatus.FwUpdateFailed("Firmware update status unavailable")
         val mandatoryUpdate = availableInfo.mandatoryUpdate ?: true
@@ -2247,11 +2341,19 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         })
     }
 
-    // Returns availableVersion, firmwareURL, FirmwareUpdateStatus
-    private suspend fun checkFirmwareUrlAvailability(client: BlePsFtpClient, identifier: String): PolarFirmwareAvailableInfo {
+    private fun defaultFirmwareUpdateApi(): FirmwareUpdateApi =
+        RetrofitClient.createRetrofitInstance().create(FirmwareUpdateApi::class.java)
+
+    private fun firmwareUpdateApi(fmaBaseUrl: HttpUrl?): FirmwareUpdateApi =
+        if (fmaBaseUrl == null) defaultFirmwareUpdateApi()
+        else RetrofitClient.createRetrofitInstance(fmaBaseUrl).create(FirmwareUpdateApi::class.java)
+
+    private suspend fun checkFirmwareUrlAvailability(
+        client: BlePsFtpClient,
+        identifier: String,
+        firmwareUpdateApi: FirmwareUpdateApi
+    ): PolarFirmwareAvailableInfo {
         val deviceInfo = PolarFirmwareUpdateUtils.readDeviceFirmwareInfo(client, identifier)
-        val httpClient = RetrofitClient.createRetrofitInstance()
-        val firmwareUpdateApi = httpClient.create(FirmwareUpdateApi::class.java)
         val request = FirmwareUpdateRequest(
             clientId = "polar-sensor-data-collector-android",
             uuid = PolarDeviceUuid.fromDeviceId(identifier),
@@ -2309,15 +2411,13 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         }
     }
 
-    private suspend fun getFirmwareUpdatePackage(firmwareUrl: String): List<Pair<String, ByteArray>> {
+    private suspend fun getFirmwareUpdatePackage(firmwareUrl: String, fmaApi: FirmwareUpdateApi?): List<Pair<String, ByteArray>> {
         return if (firmwareUrl.startsWith("file://")) {
             val file = File(URI.create(firmwareUrl).path)
             BleLogger.d(TAG, "FW package read from local file: ${sanitizePathForLog(file.absolutePath)}, size: ${file.length()} bytes")
             parseFirmwareZip(file.readBytes())
         } else {
-            val httpClient = RetrofitClient.createRetrofitInstance()
-            val firmwareUpdateApi = httpClient.create(FirmwareUpdateApi::class.java)
-            val firmwareBytes = firmwareUpdateApi.getFirmwareUpdatePackage(firmwareUrl)
+            val firmwareBytes = (fmaApi ?: defaultFirmwareUpdateApi()).getFirmwareUpdatePackage(firmwareUrl)
             BleLogger.d(TAG, "Firmware package downloaded, size: ${firmwareBytes.contentLength()} bytes")
             parseFirmwareZip(firmwareBytes.bytes())
         }
@@ -2363,19 +2463,47 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         }
     }
 
-    private suspend fun writeFirmwareToDevice(collector: FlowCollector<FirmwareUpdateStatus>,
+    // The device answers TRY_AGAIN when it is busy, for example just after a reboot. Retry the query.
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun prepareFirmwareUpdate(
+        client: BlePsFtpClient,
+        fileName: String,
+        maxAttempts: Int = PREPARE_FW_UPDATE_MAX_ATTEMPTS,
+        retryDelayMs: Long = PREPARE_FW_UPDATE_RETRY_DELAY_MS
+    ) {
+        var attempt = 1
+        while (true) {
+            try {
+                client.query(PftpRequest.PbPFtpQuery.PREPARE_FIRMWARE_UPDATE_VALUE, null)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val isBusy = e is PftpResponseError && e.error == PbPFtpError.TRY_AGAIN.number
+                if (!isBusy || attempt >= maxAttempts) {
+                    BleLogger.e(TAG, "Prepare firmware update failed for $fileName: $e")
+                    throw e
+                }
+                BleLogger.w(TAG, "Prepare firmware update for $fileName got TRY_AGAIN, attempt $attempt/$maxAttempts. Retry in $retryDelayMs ms.")
+                attempt++
+                delay(retryDelayMs)
+            }
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal class FirmwareWriteInterruptedException(message: String, cause: Throwable) : Exception(message, cause)
+
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun writeFirmwareToDevice(collector: FlowCollector<FirmwareUpdateStatus>,
                                               client: BlePsFtpClient,
                                               firmwareFiles: List<Pair<String, ByteArray>>,
                                               minPercentageIncrement: Long = 0) {
         for (firmwareFile in firmwareFiles) {
             var lastBytesWritten = 0L
+            var allBytesWritten = false
             BleLogger.d(TAG, "Prepare firmware update for ${firmwareFile.first}")
-            try {
-                client.query(PftpRequest.PbPFtpQuery.PREPARE_FIRMWARE_UPDATE_VALUE, null)
-            } catch (e: Throwable) {
-                BleLogger.e(TAG, "Prepare firmware update failed for ${firmwareFile.first}: $e")
-                throw e
-            }
+            prepareFirmwareUpdate(client, firmwareFile.first)
             BleLogger.d(TAG, "Start ${firmwareFile.first} write")
             val builder = PftpRequest.PbPFtpOperation.newBuilder()
             builder.command = PftpRequest.PbPFtpOperation.Command.PUT
@@ -2384,6 +2512,7 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
                 var lastEmitTime = 0L
                 client.write(builder.build().toByteArray(), ByteArrayInputStream(firmwareFile.second))
                     .collect { bytesWritten: Long ->
+                        if (bytesWritten >= firmwareFile.second.size) allBytesWritten = true
                         val now = System.currentTimeMillis()
                         val delta = bytesWritten - lastBytesWritten
                         val deltaPercentage = if (firmwareFile.second.isNotEmpty()) delta * 100 / firmwareFile.second.size else 0
@@ -2402,8 +2531,11 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
             } catch (error: Throwable) {
                 if (error is PftpResponseError && error.error == PbPFtpError.REBOOTING.number) {
                     BleLogger.d(TAG, "PFTP firmware file write success - device is rebooting")
-                } else {
+                } else if (error is CancellationException || allBytesWritten) {
                     throw error
+                } else {
+                    // A disconnect before the last byte is a transfer failure, not a reboot.
+                    throw FirmwareWriteInterruptedException("Firmware write interrupted before all bytes were sent: $error", error)
                 }
             }
             if (firmwareFile.first.contains("SYSUPDAT.IMG")) {
@@ -2412,13 +2544,27 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         }
     }
 
-    private suspend fun waitDeviceSessionWithPftpToOpen(
+    // A failed service discovery closes the session and stops automatic reconnection.
+    // The device can be busy right after a reboot, so open the connection again.
+    private fun reconnectIfSessionClosed(deviceId: String) {
+        try {
+            if (fetchSession(deviceId, listener)?.sessionState == DeviceSessionState.SESSION_CLOSED) {
+                BleLogger.d(TAG, "Session closed while waiting for device $deviceId, reconnecting")
+                connectToDevice(deviceId)
+            }
+        } catch (e: Exception) {
+            BleLogger.e(TAG, "Failed to reconnect device $deviceId: ${e.message}")
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal suspend fun waitDeviceSessionWithPftpToOpen(
         deviceId: String,
         timeoutSeconds: Long,
-        waitForDeviceDownSeconds: Long = 0L
+        waitForDeviceDownSeconds: Long = 0L,
+        pollIntervalMs: Long = 5_000L
     ) {
         BleLogger.d(TAG, "waitDeviceSessionWithPftpToOpen(), seconds: $timeoutSeconds, waitForDeviceDownSeconds: $waitForDeviceDownSeconds")
-        val pollIntervalMs = 5_000L
         val timeoutMs = timeoutSeconds * 1000L
 
         if (waitForDeviceDownSeconds > 0) {
@@ -2433,6 +2579,7 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
                 return
             } catch (error: Throwable) {
                 BleLogger.d(TAG, "Waiting for session with PsFtpClient, deviceId $deviceId, error (ignored) $error")
+                reconnectIfSessionClosed(deviceId)
             }
             BleLogger.d(TAG, "Continuing to wait for device session PsFtpClient to open, deviceId: $deviceId ...")
             delay(pollIntervalMs)
@@ -2452,11 +2599,10 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
 
         when (dataType.type) {
             PolarStoredDataType.AUTO_SAMPLE.type -> {
+                if (until == null) return
                 folderPath = "/U/0/AUTOS"
-                cond = PolarFileUtils.FetchRecursiveCondition { entry: String ->
-                    entry.matches(Regex("^(\\d{8})(/)")) ||
-                            entry.contains(".BPB")
-                }
+                val filenamePattern = Regex("AUTOS[0-9]{3}\\.BPB")
+                cond = PolarFileUtils.FetchRecursiveCondition { filenamePattern.matches(it) }
             }
 
             PolarStoredDataType.SDLOGS.type -> {
@@ -2492,14 +2638,24 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
                             deletedFiles.add(filename)
                         }
                     } else if (dataType.type == PolarStoredDataType.AUTO_SAMPLE.type) {
-                        val byteArray = getFile(identifier, filename)
-                        if (byteArray != null) {
-                            val proto = PbAutomaticSampleSessions.parseFrom(byteArray)
-                            val date = PolarTimeUtils.pbDateToLocalDate(proto.day)
-                            if (until != null && (date.isBefore(until) || date == until)) {
-                                PolarFileUtils.removeSingleFile(identifier, filename, listener, TAG)
-                                deletedFiles.add(filename)
+                        val payload = getFile(identifier, filename)
+                        val date = try {
+                            val samples = PbAutomaticSampleSessions.parseFrom(payload)
+                            if (samples.hasDay() && samples.day.year in 1..9999) {
+                                PolarTimeUtils.pbDateToLocalDate(samples.day)
+                            } else {
+                                null
                             }
+                        } catch (_: InvalidProtocolBufferException) {
+                            null
+                        } catch (_: DateTimeException) {
+                            null
+                        }
+                        if (date == null) {
+                            BleLogger.w(TAG, "Removing unreadable automatic sample file: $filename")
+                        }
+                        if (date == null || !date.isAfter(until)) {
+                            PolarFileUtils.removeSingleFile(identifier, filename, listener, TAG)
                         }
                     } else if (dataType.type == PolarStoredDataType.SDLOGS.type) {
                         PolarFileUtils.removeSingleFile(identifier, filename, listener, TAG)
@@ -2526,6 +2682,7 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
             }
         } catch (error: Throwable) {
             BleLogger.e(TAG, "Error while trying to delete offline recordings from device $identifier, error: $error")
+            if (dataType == PolarStoredDataType.AUTO_SAMPLE) throw error
         }
     }
 
@@ -2622,6 +2779,31 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         BleLogger.d(TAG, "Request multi BLE mode status from device $identifier.")
         val pfcResponse = client.sendControlPointCommand(PfcMessage.PFC_REQUEST_MULTI_CONNECTION_SETTING, null)
         return pfcResponse.payload?.get(0)?.toInt() == 1
+    }
+
+    override suspend fun setSecurityMode(identifier: String, secure: Boolean) {
+        logApiCall("setSecurityMode", "identifier" to identifier)
+        val session = PolarServiceClientUtils.sessionPsPfcClientReady(identifier, listener)
+        val client = session.fetchClient(PFC_SERVICE) as BlePfcClient?
+            ?: throw PolarServiceNotAvailable()
+        val command = PfcMessage.PFC_CONFIGURE_SECURITY_MODE
+        val response = client.sendControlPointCommand(command, if (secure) 1 else 0)
+        if (response.responseCode != BlePfcClient.RESPONSE_CODE) {
+            throw PolarSecurityModeException(PolarSecurityModeException.Reason.UNEXPECTED_RESPONSE_CODE)
+        }
+        if (response.opCode != command) {
+            throw PolarSecurityModeException(PolarSecurityModeException.Reason.UNEXPECTED_OPCODE)
+        }
+
+        val reason = when (response.status) {
+            BlePfcClient.SUCCESS -> return
+            BlePfcClient.ERROR_NOT_SUPPORTED -> throw PolarOperationNotSupported()
+            BlePfcClient.ERROR_INVALID_PARAMETER -> PolarSecurityModeException.Reason.INVALID_PARAMETER
+            BlePfcClient.ERROR_OPERATION_FAILED -> PolarSecurityModeException.Reason.OPERATION_FAILED
+            BlePfcClient.ERROR_NOT_ALLOWED -> PolarSecurityModeException.Reason.NOT_ALLOWED
+            else -> PolarSecurityModeException.Reason.UNKNOWN_STATUS
+        }
+        throw PolarSecurityModeException(reason, response.status.toInt() and 0xFF)
     }
 
     override suspend fun setSensorInitiatedSecurityMode(identifier: String, enable: Boolean) {
@@ -2894,6 +3076,40 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
     override suspend fun getSleep(identifier: String, fromDate: LocalDate, toDate: LocalDate): List<PolarSleepData> {
         logApiCall("getSleep", "identifier" to identifier)
         return sleepApiImpl.getSleep(identifier, fromDate, toDate)
+    }
+
+    override suspend fun getSleepResults(
+        identifier: String,
+        fromDate: LocalDate,
+        toDate: LocalDate
+    ): List<PolarSleepFetchResult> {
+        logApiCall("getSleepResults", "identifier" to identifier)
+        return sleepApiImpl.getSleepResults(identifier, fromDate, toDate)
+    }
+
+    override suspend fun getAlarms(identifier: String, timeoutMs: Long): List<PolarAlarm> {
+        logApiCall("getAlarms", "identifier" to identifier)
+        return alarmApiImpl.getAlarms(identifier, timeoutMs)
+    }
+
+    override fun observeAlarms(identifier: String): Flow<List<PolarAlarm>> {
+        logApiCall("observeAlarms", "identifier" to identifier)
+        return alarmApiImpl.observeAlarms(identifier)
+    }
+
+    override suspend fun addAlarm(identifier: String, alarm: PolarAlarmConfig) {
+        logApiCall("addAlarm", "identifier" to identifier)
+        alarmApiImpl.addAlarm(identifier, alarm)
+    }
+
+    override suspend fun editAlarm(identifier: String, id: Int, alarm: PolarAlarmConfig) {
+        logApiCall("editAlarm", "identifier" to identifier, "id" to id)
+        alarmApiImpl.editAlarm(identifier, id, alarm)
+    }
+
+    override suspend fun removeAlarm(identifier: String, id: Int) {
+        logApiCall("removeAlarm", "identifier" to identifier, "id" to id)
+        alarmApiImpl.removeAlarm(identifier, id)
     }
 
 
@@ -3179,12 +3395,13 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
         }
         deviceAvailableFeaturesJob[session.address] = featureCheckJob
 
+        // Automatic HR observation must start independently of PMD and PS-FTP readiness (TC-64003).
         val hrClient = session.fetchClient(HR_SERVICE) as? BleHrClient
         if (hrClient != null) {
             if (deviceId != null) {
                 callback?.bleSdkFeatureReady(deviceId, PolarBleSdkFeature.FEATURE_HR)
             }
-            apiScope.launch {
+            if (automaticallySubscribeToHrNotifications) apiScope.launch {
                 try {
                     hrClient.observeHrNotifications(true)
                         .collect { data ->
@@ -3217,30 +3434,13 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
                     val client = session.fetchClient(uuid) ?: continue
                     when (uuid) {
                         HR_SERVICE -> {
-                            if (deviceId != null) withContext(Dispatchers.Main) {
-                                callback?.bleSdkFeatureReady(deviceId, PolarBleSdkFeature.FEATURE_HR)
-                            }
-                            val bleHrClient = client as BleHrClient
-                            launch {
+                            if (!automaticallySubscribeToHrNotifications) launch {
                                 try {
-                                    bleHrClient.observeHrNotifications(true)
-                                        .collect { data ->
-                                            withContext(Dispatchers.Main) {
-                                                if (deviceId != null) {
-                                                    callback?.hrNotificationReceived(
-                                                        deviceId,
-                                                        PolarHrData.PolarHrSample(
-                                                            data.hrValue, 0, 0,
-                                                            data.rrs,
-                                                            data.rrsMs, data.rrPresent,
-                                                            data.sensorContact, data.sensorContactSupported
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        }
-                                } catch (error: Throwable) {
-                                    BleLogger.e(TAG, "HR notification error: $error")
+                                    (client as BleHrClient).disableHrNotificationsIfIdle()
+                                } catch (error: CancellationException) {
+                                    throw error
+                                } catch (error: Exception) {
+                                    BleLogger.e(TAG, "Failed to disable HR notifications for $deviceId: $error")
                                 }
                             }
                         }
@@ -3362,6 +3562,7 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
             PolarBleSdkFeature.FEATURE_POLAR_FEATURES_CONFIGURATION_SERVICE -> isPolarFeaturesConfigurationServiceFeatureAvailable(discoveredServices, session)
             PolarBleSdkFeature.FEATURE_POLAR_SPO2_TEST_DATA -> isPsftpServiceAvailable(discoveredServices, session)
             PolarBleSdkFeature.FEATURE_WATCH_FACES_CONFIGURATION -> deviceIsWatchAndPsftpIsEnabled(discoveredServices, session)
+            PolarBleSdkFeature.FEATURE_POLAR_ALARM -> isPsftpServiceAvailable(discoveredServices, session)
             PolarBleSdkFeature.FEATURE_TELEMETRY -> isMdsServiceAvailable(discoveredServices, session)
             PolarBleSdkFeature.FEATURE_COMPANION_DEVICE_MANAGEMENT -> companionDeviceApi.isCompanionDeviceManagerAvailable()
         }
@@ -3551,18 +3752,29 @@ class BDBleApiImpl private constructor(context: Context, features: Set<PolarBleS
 
         @Throws(PolarBleSdkInstanceException::class, BleNotAvailableInDevice::class)
         fun getInstance(context: Context, features: Set<PolarBleSdkFeature>): BDBleApiImpl {
+            return getInstance(context, features, PolarBleSdkOptions())
+        }
+
+        @Throws(PolarBleSdkInstanceException::class, BleNotAvailableInDevice::class)
+        fun getInstance(context: Context, features: Set<PolarBleSdkFeature>, options: PolarBleSdkOptions): BDBleApiImpl {
             val resolvedFeatures = if (features.isEmpty()) PolarBleSdkFeature.entries.toSet() else features
+            val automaticHrNotifications = options.automaticallySubscribeToHrNotifications
             return instance?.let {
-                if (it.features == resolvedFeatures) {
-                    it
-                } else {
-                    throw PolarBleSdkInstanceException("Attempt to create Polar BLE API with features " + resolvedFeatures + ". Instance with features " + instance!!.features + " already exists")
+                if (it.features != resolvedFeatures) {
+                    throw PolarBleSdkInstanceException("Attempt to create Polar BLE API with features " + resolvedFeatures + ". Instance with features " + it.features + " already exists")
                 }
+                if (it.automaticallySubscribeToHrNotifications != automaticHrNotifications) {
+                    throw PolarBleSdkInstanceException("Attempt to create Polar BLE API with different options from the existing instance")
+                }
+                it
             } ?: run {
-                instance = BDBleApiImpl(context, resolvedFeatures)
+                instance = BDBleApiImpl(context, resolvedFeatures, automaticHrNotifications)
                 instance!!
             }
         }
+
+        private const val PREPARE_FW_UPDATE_MAX_ATTEMPTS = 5
+        private const val PREPARE_FW_UPDATE_RETRY_DELAY_MS = 2_000L
 
         @androidx.annotation.VisibleForTesting
         internal fun clearInstance() {

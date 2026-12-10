@@ -121,7 +121,19 @@ struct OnlineStreamsView: View {
                 }
 
                 let streaming = isAnyStreamActive()
-                let canStart = OnlineStreamLogic.isButtonEnabled(streaming: streaming, hasSelection: !selectedTypes.isEmpty)
+                if case .reconnecting = bleSdkManager.onlineStreamingFeature.isStreaming[.hr] {
+                    Text("online.hr.reconnecting")
+                        .font(.footnote)
+                        .accessibilityIdentifier("psdc.onlineStreaming.hrReconnecting")
+                }
+                if bleSdkManager.isHrStreamStopping {
+                    Text("online.hr.stopping")
+                        .font(.footnote)
+                        .accessibilityIdentifier("psdc.onlineStreaming.hrStopping")
+                }
+                let canStart = OnlineStreamLogic.isButtonEnabled(
+                    streaming: streaming, hasSelection: !selectedTypes.isEmpty,
+                    hrStopInProgress: bleSdkManager.isHrStreamStopping)
                 Button(action: {
                     if streaming {
                         stopAllStreams()
@@ -361,6 +373,8 @@ extension PolarDeviceDataType: Identifiable {
             return 9
         case .skinTemperature:
             return 10
+        case .derivedMeasurement:
+            return 11
         }
     }
 }

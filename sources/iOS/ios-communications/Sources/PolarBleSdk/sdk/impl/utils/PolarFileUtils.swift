@@ -35,17 +35,20 @@ class PolarFileUtils {
 
     func checkAutoSampleFile(identifier: String, filePath: String, until: Date) async throws -> Bool {
         let file = try await getFile(identifier: identifier, filePath: filePath)
-        let calendar = Calendar.current
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyyMMdd"
-        dateFormatter.timeZone = TimeZone(abbreviation: "UTC")
-        let fileData = try Data_PbAutomaticSampleSessions(serializedBytes: file as Data)
-        let proto = AutomaticSamples.fromProto(proto: fileData)
-        let result = calendar.compare(
-            dateFromStringWOTime(dateFrom: dateFormatter.string(from: proto.day!)),
-            to: dateFromStringWOTime(dateFrom: dateFormatter.string(from: until)),
-            toGranularity: .day)
-        return result == .orderedSame || result == .orderedAscending
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        guard let samples = try? Data_PbAutomaticSampleSessions(serializedBytes: file as Data), samples.hasDay else {
+            BleLogger.trace("Removing unreadable automatic sample file: \(filePath)")
+            return true
+        }
+        let day = samples.day
+        let date = DateComponents(year: Int(day.year), month: Int(day.month), day: Int(day.day))
+        guard (1...9999).contains(day.year), date.isValidDate(in: calendar), let sampleDate = calendar.date(from: date) else {
+            BleLogger.trace("Removing automatic sample file with an invalid date: \(filePath)")
+            return true
+        }
+        return calendar.compare(sampleDate, to: until, toGranularity: .day) != .orderedDescending
     }
 
     func deleteDataDirectory(identifier: String, directoryPath: String) async throws {
@@ -190,16 +193,5 @@ class PolarFileUtils {
         return error
     }
 
-    private func dateFromStringWOTime(dateFrom: String) -> Date {
-        let year = Int(String(dateFrom[dateFrom.index(dateFrom.startIndex, offsetBy: 0)..<dateFrom.index(dateFrom.endIndex, offsetBy: -4)]))
-        let month = Int(String(dateFrom[dateFrom.index(dateFrom.startIndex, offsetBy: 4)..<dateFrom.index(dateFrom.endIndex, offsetBy: -2)]))
-        let day = Int(String(dateFrom[dateFrom.index(dateFrom.startIndex, offsetBy: 6)..<dateFrom.index(dateFrom.endIndex, offsetBy: 0)]))
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(abbreviation: "UTC")!
-        var dc = DateComponents()
-        dc.year = year; dc.month = month; dc.day = day
-        dc.hour = 0; dc.minute = 0; dc.second = 0
-        return calendar.date(from: dc)!
-    }
 
 }

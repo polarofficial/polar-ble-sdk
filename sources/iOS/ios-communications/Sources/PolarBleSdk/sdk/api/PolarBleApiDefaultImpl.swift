@@ -14,11 +14,23 @@ public class PolarBleApiDefaultImpl {
     public static func polarImplementation(_ queue: DispatchQueue, features: Set<PolarBleSdkFeature>, restoreIdentifier: String? = nil) -> PolarBleApi {
         return PolarBleApiImpl(queue, features: features, restoreIdentifier: restoreIdentifier)
     }
+
+    /// Creates an SDK instance with a snapshot of the supplied options.
+    ///
+    /// - Parameters:
+    ///   - queue: context of where the API is used
+    ///   - features: SDK features to enable; an empty set enables all features
+    ///   - restoreIdentifier: optional Core Bluetooth state restoration identifier
+    ///   - options: SDK configuration
+    /// - Returns: API instance
+    public static func polarImplementation(_ queue: DispatchQueue, features: Set<PolarBleSdkFeature>, restoreIdentifier: String? = nil, options: PolarBleSdkOptions) -> PolarBleApi {
+        return PolarBleApiImpl(queue, features: features, restoreIdentifier: restoreIdentifier, options: options)
+    }
     
     /// Return current version
     ///
     /// - Returns: version in format major.minor.patch
     public static func versionInfo() -> String {
-        return "9.0.0"
+        return "9.1.0"
     }
 }

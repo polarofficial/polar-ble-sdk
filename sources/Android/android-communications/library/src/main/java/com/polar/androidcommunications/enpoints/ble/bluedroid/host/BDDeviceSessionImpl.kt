@@ -23,8 +23,8 @@ import com.polar.androidcommunications.api.ble.exceptions.BleNotSupported
 import com.polar.androidcommunications.api.ble.exceptions.BleServiceNotFound
 import com.polar.androidcommunications.api.ble.model.BleDeviceSession
 import com.polar.androidcommunications.api.ble.model.gatt.BleGattBase
+import com.polar.androidcommunications.api.ble.model.gatt.BleConnectionScopedGattTx
 import com.polar.androidcommunications.api.ble.model.gatt.BleGattFactory
-import com.polar.androidcommunications.api.ble.model.gatt.BleGattTxInterface
 import com.polar.androidcommunications.common.ble.AndroidBuildUtils.Companion.getBrand
 import com.polar.androidcommunications.common.ble.AndroidBuildUtils.Companion.getBuildVersion
 import com.polar.androidcommunications.common.ble.AtomicSet
@@ -32,8 +32,11 @@ import com.polar.androidcommunications.common.ble.ChannelUtils
 import com.polar.androidcommunications.enpoints.ble.bluedroid.host.AttributeOperation.AttributeOperationCommand
 import com.polar.androidcommunications.enpoints.ble.bluedroid.host.BDBondingListener.BondingObserver
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -52,8 +55,7 @@ class BDDeviceSessionImpl internal constructor(
     private val bleScanCallback: BDScanCallback,
     private val bondingManager: BDBondingListener,
     factory: BleGattFactory
-) : BleDeviceSession(),
-    BleGattTxInterface {
+) : BleDeviceSession(), BleConnectionScopedGattTx {
     override var bluetoothDevice: BluetoothDevice = bluetoothDeviceParam
         set(value) {
             field = value
@@ -64,6 +66,12 @@ class BDDeviceSessionImpl internal constructor(
     var serviceDiscovery: Job? = null
 
     private val attOperations = LinkedBlockingDeque<AttributeOperation>()
+    private val clientEvents = ArrayDeque<() -> Unit>()
+    private var clientEventsRunning = false
+    private val clientEventScope = CoroutineScope(Dispatchers.IO)
+    private var gattGeneration = 0L
+    private var gattActive = false
+    private var gattValid = false
 
     // True from the moment a characteristic write is issued to the GATT stack until its callback has
     // been delivered to the clients; unlike the queue, clearing attOperations does not reset it.
@@ -77,9 +85,87 @@ class BDDeviceSessionImpl internal constructor(
         }
         set(value) {
             synchronized(gattMutex) {
+                if (field !== value) {
+                    gattGeneration++
+                    gattValid = value != null
+                    gattActive = value != null && !clientEventsRunning
+                    attOperations.clear()
+                    characteristicWriteInFlight = false
+                    if (value != null && clientEventsRunning) {
+                        val generation = gattGeneration
+                        clientEvents.addLast {
+                            synchronized(gattMutex) {
+                                if (gatt === value && gattValid && gattGeneration == generation) gattActive = true
+                            }
+                        }
+                    }
+                }
                 field = value
             }
         }
+
+    private fun enqueueClientEvent(event: () -> Unit) {
+        val start = synchronized(gattMutex) {
+            clientEvents.addLast(event)
+            if (clientEventsRunning) false else {
+                clientEventsRunning = true
+                true
+            }
+        }
+        if (start) {
+            if (Thread.holdsLock(gattMutex)) {
+                clientEventScope.launch { drainClientEvents() }
+            } else {
+                drainClientEvents()
+            }
+        }
+    }
+
+    internal fun dispatchGattEvent(expected: BluetoothGatt, action: Runnable) = enqueueClientEvent {
+        if (isGattActive(expected)) action.run()
+    }
+
+    private fun drainClientEvents() {
+        while (true) {
+            val event = synchronized(gattMutex) {
+                if (clientEvents.isEmpty()) {
+                    clientEventsRunning = false
+                    return
+                }
+                clientEvents.removeFirst()
+            }
+            try {
+                event()
+            } catch (error: Exception) {
+                e(TAG, "Client event failed: $error")
+            }
+        }
+    }
+
+    internal fun invalidateGatt(expected: BluetoothGatt): Boolean = synchronized(gattMutex) {
+        if (gatt !== expected || !gattValid) return@synchronized false
+        gattValid = false
+        gattActive = false
+        gattGeneration++
+        attOperations.clear()
+        characteristicWriteInFlight = false
+        true
+    }
+
+    internal fun isGattActive(expected: BluetoothGatt): Boolean = synchronized(gattMutex) {
+        gattActive && gatt === expected
+    }
+
+    internal fun clearDisconnectReasonIfCurrent(expected: BluetoothGatt): Boolean = synchronized(gattMutex) {
+        if (!gattActive || gatt !== expected) return@synchronized false
+        clearDisconnectReason()
+        true
+    }
+
+    override fun connectionToken(): Long = synchronized(gattMutex) {
+        if (!gattActive) throw BleDisconnected()
+        gattGeneration
+    }
     private val servicesSubscriberAtomicList = AtomicSet<Channel<List<UUID>>>()
     val rssiObservers: AtomicSet<Channel<Int>> = AtomicSet()
     private var scope = CoroutineScope(Dispatchers.IO)
@@ -144,12 +230,6 @@ class BDDeviceSessionImpl internal constructor(
         this.sessionState = sessionState
     }
 
-    private fun logIfError(message: String, status: Int) {
-        if (status != 0) {
-            e(TAG, "$message Failed with error: $status")
-        }
-    }
-
     fun reset() {
         d(TAG, "reset")
         resetGatt()
@@ -162,53 +242,65 @@ class BDDeviceSessionImpl internal constructor(
         get() = bluetoothDevice.address
 
     @SuppressLint("MissingPermission")
-    override suspend fun authenticate() {
-        val observer = arrayOf<BondingObserver?>()
+    override suspend fun authenticate() = authenticate(null)
+
+    @SuppressLint("MissingPermission")
+    private suspend fun authenticate(completion: AttributeCompletion?) {
+        val device = bluetoothDevice
+        val token = connectionToken()
+        var observer: BondingObserver? = null
         try {
             suspendCancellableCoroutine { continuation ->
-                if (sessionState == DeviceSessionState.SESSION_OPEN) {
-                    when (bluetoothDevice.bondState) {
+                fun finish(bonded: Boolean) {
+                    clientEventScope.launch {
+                        synchronized(gattMutex) {
+                            if (!continuation.isActive) return@synchronized
+                            if (!gattActive || gattGeneration != token || bluetoothDevice !== device ||
+                                (completion != null && !isCurrent(completion))
+                            ) {
+                                continuation.resumeWithException(BleDisconnected())
+                            } else if (bonded) {
+                                markBondedAtConnection(true)
+                                continuation.resume(Unit)
+                            } else {
+                                continuation.resumeWithException(Exception("Bluetooth bonding failed"))
+                            }
+                        }
+                    }
+                }
+                observer = object : BondingObserver(device) {
+                    override fun bonding() {}
+                    override fun bonded() = finish(true)
+                    override fun bondNone() = finish(false)
+                }
+                bondingManager.addObserver(observer!!)
+                synchronized(gattMutex) {
+                    if (!continuation.isActive) return@synchronized
+                    if (!gattActive || gattGeneration != token || bluetoothDevice !== device ||
+                        sessionState != DeviceSessionState.SESSION_OPEN ||
+                        (completion != null && !isCurrent(completion))
+                    ) {
+                        continuation.resumeWithException(BleDisconnected())
+                        return@synchronized
+                    }
+                    if (completion?.operation?.retryJob?.isActive == false) {
+                        continuation.resume(Unit)
+                        return@synchronized
+                    }
+                    when (device.bondState) {
                         BluetoothDevice.BOND_NONE -> {
-                            if (!bluetoothDevice.createBond()) {
-                                continuation.resumeWithException(Throwable("BD bonding start failed"))
-                                return@suspendCancellableCoroutine
+                            if (!device.createBond()) {
+                                continuation.resumeWithException(Exception("BD bonding start failed"))
                             }
-                            observer[0] = object : BondingObserver(bluetoothDevice) {
-                                override fun bonding() {}
-                                override fun bonded() {
-                                    markBondedAtConnection(true)
-                                    continuation.resume(Unit)
-                                }
-                                override fun bondNone() {
-                                    continuation.resumeWithException(Throwable("Bluetooth bonding failed"))
-                                }
-                            }
-                            bondingManager.addObserver(observer[0]!!)
                         }
-                        BluetoothDevice.BOND_BONDING -> {
-                            observer[0] = object : BondingObserver(bluetoothDevice) {
-                                override fun bonding() {}
-                                override fun bonded() {
-                                    markBondedAtConnection(true)
-                                    continuation.resume(Unit)
-                                }
-                                override fun bondNone() {
-                                    continuation.resumeWithException(Throwable("Bluetooth bonding failed"))
-                                }
-                            }
-                            bondingManager.addObserver(observer[0]!!)
-                        }
+                        BluetoothDevice.BOND_BONDING -> Unit
                         BluetoothDevice.BOND_BONDED -> continuation.resume(Unit)
+                        else -> continuation.resumeWithException(Exception("Unknown Bluetooth bond state"))
                     }
-                    continuation.invokeOnCancellation {
-                        observer[0]?.let { bondingManager.removeObserver(it) }
-                    }
-                } else {
-                    continuation.resumeWithException(BleDisconnected())
                 }
             }
         } finally {
-            observer[0]?.let { bondingManager.removeObserver(it) }
+            observer?.let { bondingManager.removeObserver(it) }
         }
     }
 
@@ -294,10 +386,14 @@ class BDDeviceSessionImpl internal constructor(
     private fun sendNextAttributeOperation(operation: AttributeOperation): Boolean {
         val characteristic = operation.characteristic
         synchronized(gattMutex) {
-            if (gatt != null) {
+            if (gatt != null && gattActive) {
+                if (operation.awaitingCallback || operation.completionInProgress) return true
                 when (operation.attributeOperation) {
                     AttributeOperationCommand.CHARACTERISTIC_READ -> {
-                        return gatt!!.readCharacteristic(characteristic)
+                        operation.awaitingCallback = true
+                        val issued = gatt!!.readCharacteristic(characteristic)
+                        if (!issued) operation.awaitingCallback = false
+                        return issued
                     }
                     AttributeOperationCommand.CHARACTERISTIC_WRITE -> {
                         val writeType: Int =
@@ -309,12 +405,13 @@ class BDDeviceSessionImpl internal constructor(
                                 e(TAG, "Undefined state. BluetoothGattCharacteristic write type cannot be defined.")
                                 return false
                             }
+                        operation.awaitingCallback = true
+                        characteristicWriteInFlight = true
                         if (getBuildVersion() >= Build.VERSION_CODES.TIRAMISU) {
                             val status = gatt!!.writeCharacteristic(characteristic, operation.getData()!!, writeType)
-                            if (status == BluetoothStatusCodes.SUCCESS) {
-                                characteristicWriteInFlight = true
-                                return true
-                            }
+                            if (status == BluetoothStatusCodes.SUCCESS) return true
+                            operation.awaitingCallback = false
+                            characteristicWriteInFlight = false
                             e(TAG, "Error: characteristic write failed. Reason: $status")
                             return false
                         } else {
@@ -323,12 +420,16 @@ class BDDeviceSessionImpl internal constructor(
                             characteristic.setValue(operation.getData())
                             @Suppress("DEPRECATION")
                             val issued = gatt!!.writeCharacteristic(characteristic)
-                            if (issued) characteristicWriteInFlight = true
+                            if (!issued) {
+                                operation.awaitingCallback = false
+                                characteristicWriteInFlight = false
+                            }
                             return issued
                         }
                     }
                     AttributeOperationCommand.DESCRIPTOR_WRITE -> {
                         val descriptor = operation.characteristic.getDescriptor(DESCRIPTOR_CCC)
+                        operation.descriptor = descriptor
                         val value =
                             if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) > 0) {
                                 if (operation.isEnable) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE else BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
@@ -342,11 +443,13 @@ class BDDeviceSessionImpl internal constructor(
                         //Note, some manufacturers, e.g. OnePlus haven't properly implemented the new API.
                         //Ignore with third party devices.
                         val isThirdPartyDevice = polarDeviceType.isEmpty()
+                        operation.awaitingCallback = true
                         if (getBuildVersion() >= Build.VERSION_CODES.TIRAMISU
                             && (isBrandImplementingAndroid13Api(getBrand()) || isThirdPartyDevice)
                         ) {
                             val status = gatt!!.writeDescriptor(descriptor, value)
                             if (status == BluetoothStatusCodes.SUCCESS) return true
+                            operation.awaitingCallback = false
                             e(TAG, "Error: descriptor write failed. Reason: $status")
                             indicatesPairingProblem = Pair(true, status)
                             return false
@@ -355,7 +458,9 @@ class BDDeviceSessionImpl internal constructor(
                             @Suppress("DEPRECATION")
                             descriptor.setValue(value)
                             @Suppress("DEPRECATION")
-                            return gatt!!.writeDescriptor(descriptor)
+                            val issued = gatt!!.writeDescriptor(descriptor)
+                            if (!issued) operation.awaitingCallback = false
+                            return issued
                         }
                     }
                     else -> throw BleNotSupported("not supported")
@@ -387,7 +492,7 @@ class BDDeviceSessionImpl internal constructor(
 
     override fun isCharacteristicWriteInFlight(): Boolean = characteristicWriteInFlight
 
-    fun handleDisconnection() {
+    internal fun handleDisconnection() = enqueueClientEvent {
         d(TAG, "disconnected")
         advertisementContent.resetAdvertisementData()
         attOperations.clear()
@@ -418,7 +523,7 @@ class BDDeviceSessionImpl internal constructor(
     override fun transmitMessage(serviceUuid: UUID, characteristicUuid: UUID, packet: ByteArray, withResponse: Boolean) {
         // note most likely this comes from a different thread
         synchronized(gattMutex) {
-            if (gatt != null && packet != null) {
+            if (gatt != null && gattActive && packet != null) {
                 for (service in gatt!!.services) {
                     if (service.uuid == serviceUuid) {
                         for (characteristic in service.characteristics) {
@@ -440,7 +545,7 @@ class BDDeviceSessionImpl internal constructor(
     @Throws(Exception::class)
     override fun readValue(serviceUuid: UUID, characteristicUuid: UUID) {
         synchronized(gattMutex) {
-            if (gatt != null) {
+            if (gatt != null && gattActive) {
                 for (service in gatt!!.services) {
                     if (service.uuid == serviceUuid) {
                         for (characteristic in service.characteristics) {
@@ -461,8 +566,15 @@ class BDDeviceSessionImpl internal constructor(
 
     @Throws(BleCharacteristicNotFound::class, BleServiceNotFound::class, BleGattNotInitialized::class)
     override fun setCharacteristicNotify(serviceUuid: UUID, characteristicUuid: UUID, enable: Boolean) {
+        enqueueCharacteristicNotify(serviceUuid, characteristicUuid, enable, null, null)
+    }
+
+    private fun enqueueCharacteristicNotify(
+        serviceUuid: UUID, characteristicUuid: UUID, enable: Boolean,
+        retryJob: Job?, retryDiscarded: (() -> Unit)?
+    ) {
         synchronized(gattMutex) {
-            if (gatt != null) {
+            if (gatt != null && gattActive) {
                 for (service in gatt!!.services) {
                     if (service.uuid == serviceUuid) {
                         for (characteristic in service.characteristics) {
@@ -470,9 +582,13 @@ class BDDeviceSessionImpl internal constructor(
                                 if ((characteristic.properties and BleGattBase.PROPERTY_NOTIFY) > 0
                                     || (characteristic.properties and BleGattBase.PROPERTY_INDICATE) > 0
                                 ) {
-                                    attOperations.add(AttributeOperation(AttributeOperationCommand.DESCRIPTOR_WRITE, characteristic, enable))
+                                    val operation = AttributeOperation(AttributeOperationCommand.DESCRIPTOR_WRITE, characteristic, enable)
+                                    operation.retryJob = retryJob
+                                    operation.retryDiscarded = retryDiscarded
+                                    attOperations.add(operation)
                                     if (attOperations.size == 1) processNextAttributeOperation(false)
                                 }
+
                                 return
                             }
                         }
@@ -482,6 +598,20 @@ class BDDeviceSessionImpl internal constructor(
                 throw BleServiceNotFound()
             }
             throw BleGattNotInitialized()
+        }
+    }
+
+    override fun setCharacteristicNotify(
+        serviceUuid: UUID,
+        characteristicUuid: UUID,
+        enable: Boolean,
+        connectionToken: Long,
+        retryJob: Job?,
+        retryDiscarded: (() -> Unit)?
+    ) {
+        synchronized(gattMutex) {
+            if (!gattActive || connectionToken != gattGeneration) throw BleDisconnected()
+            enqueueCharacteristicNotify(serviceUuid, characteristicUuid, enable, retryJob, retryDiscarded)
         }
     }
 
@@ -528,7 +658,7 @@ class BDDeviceSessionImpl internal constructor(
     val isAuthenticationNeeded: Boolean
         get() {
             synchronized(gattMutex) {
-                if (gatt != null) {
+                if (gatt != null && gattActive) {
                     for (service in gatt!!.services) {
                         val client = fetchClient(service.uuid)
                         if (client != null && client.isEncryptionRequired) return true
@@ -538,11 +668,18 @@ class BDDeviceSessionImpl internal constructor(
             return false
         }
 
-    fun handleServicesDiscovered() {
+    internal fun finishServiceDiscovery(expected: BluetoothGatt): Boolean = synchronized(gattMutex) {
+        if (!gattActive || gatt !== expected) return@synchronized false
+        serviceDiscovery?.cancel()
+        serviceDiscovery = null
+        true
+    }
+
+    internal fun handleServicesDiscovered(expected: BluetoothGatt): Boolean {
         val operations: MutableList<AttributeOperation> = ArrayList()
         val serviceUuids: MutableList<UUID> = ArrayList()
         synchronized(gattMutex) {
-            if (gatt != null) {
+            if (gatt === expected && gattActive) {
                 for (service in gatt!!.services) {
                     serviceUuids.add(service.uuid)
                     handleServiceDiscovered(operations, service)
@@ -552,22 +689,24 @@ class BDDeviceSessionImpl internal constructor(
                         handleServiceDiscovered(operations, includedService)
                     }
                 }
+                operations.sort()
+                attOperations.clear()
+                attOperations.addAll(operations)
+            } else {
+                return false
             }
         }
         val uuidList: List<UUID> = ArrayList(serviceUuids)
         ChannelUtils.emitNext(servicesSubscriberAtomicList) { channel ->
             channel.trySend(uuidList)
         }
-        operations.sort()
-        attOperations.clear()
-        attOperations.addAll(operations)
+        return true
     }
 
     private fun handleServiceDiscovered(operations: MutableList<AttributeOperation>, service: BluetoothGattService) {
         val client = fetchClient(service.uuid)
         d(TAG, " SERVICE: " + service.uuid.toString())
         if (client != null) {
-            client.setServiceDiscovered(true)
             for (characteristic in service.characteristics) {
                 d(TAG, "     CHARACTERISTIC: " + characteristic.uuid.toString() + " PROPERTIES: " + characteristic.properties)
                 client.processCharacteristicDiscovered(characteristic.uuid, characteristic.properties)
@@ -588,98 +727,14 @@ class BDDeviceSessionImpl internal constructor(
                     operations.add(operation)
                 }
             }
+            // Mark the service as discovered only after all characteristics are registered.
+            client.setServiceDiscovered(true)
         } else {
             d(TAG, "No client found for SERVICE: " + service.uuid.toString() + " chrs: " + service.characteristics.size)
         }
     }
 
-    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    fun handleCharacteristicWrite(service: BluetoothGattService, characteristic: BluetoothGattCharacteristic, status: Int) {
-        logIfError("handleCharacteristicWrite uuid: " + characteristic.uuid.toString(), status)
-        when (status) {
-            BleGattBase.ATT_INSUFFICIENT_AUTHENTICATION, BleGattBase.ATT_INSUFFICIENT_ENCRYPTION -> {
-                e(TAG, "Attribute operation write failed due the reason: $status")
-                markDisconnect(
-                    if (status == BleGattBase.ATT_INSUFFICIENT_AUTHENTICATION) {
-                        DisconnectReason.INSUFFICIENT_AUTHENTICATION
-                    } else {
-                        DisconnectReason.INSUFFICIENT_ENCRYPTION
-                    },
-                    status
-                )
-                if (pairingInformationWasRemoved()) {
-                    markDisconnect(DisconnectReason.PAIRING_INFORMATION_REMOVED, status)
-                    synchronized(gattMutex) { gatt?.disconnect() }
-                } else if (recordSecurityRecoveryAttempt()) {
-                    markDisconnect(DisconnectReason.PAIRING_NEGOTIATION_FAILED, status)
-                    synchronized(gattMutex) { gatt?.disconnect() }
-                } else {
-                    startAuthentication { this.handleAuthenticationComplete() }
-                }
-                val client = fetchClient(service.uuid)
-                if (client != null && client.containsCharacteristic(characteristic.uuid)) {
-                    if (!attOperations.isEmpty() && attOperations.peek()?.isWithResponse == true) {
-                        client.processServiceDataWrittenWithResponse(characteristic.uuid, status)
-                    } else {
-                        client.processServiceDataWritten(characteristic.uuid, status)
-                    }
-                }
-                characteristicWriteInFlight = false
-            }
-            else -> {
-                val client = fetchClient(service.uuid)
-                if (client != null && client.containsCharacteristic(characteristic.uuid)) {
-                    if (!attOperations.isEmpty() && attOperations.peek()?.isWithResponse == true) {
-                        client.processServiceDataWrittenWithResponse(characteristic.uuid, status)
-                    } else {
-                        client.processServiceDataWritten(characteristic.uuid, status)
-                    }
-                }
-                characteristicWriteInFlight = false
-                processNextAttributeOperation(true)
-            }
-        }
-    }
-
-    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    fun handleCharacteristicRead(service: BluetoothGattService, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int) {
-        logIfError("handleCharacteristicRead uuid: " + characteristic.uuid.toString(), status)
-        when (status) {
-            BleGattBase.ATT_INSUFFICIENT_AUTHENTICATION, BleGattBase.ATT_INSUFFICIENT_ENCRYPTION -> {
-                e(TAG, "Attribute operation read failed due the reason: $status")
-                markDisconnect(
-                    if (status == BleGattBase.ATT_INSUFFICIENT_AUTHENTICATION) {
-                        DisconnectReason.INSUFFICIENT_AUTHENTICATION
-                    } else {
-                        DisconnectReason.INSUFFICIENT_ENCRYPTION
-                    },
-                    status
-                )
-                if (pairingInformationWasRemoved()) {
-                    markDisconnect(DisconnectReason.PAIRING_INFORMATION_REMOVED, status)
-                    synchronized(gattMutex) { gatt?.disconnect() }
-                } else if (recordSecurityRecoveryAttempt()) {
-                    markDisconnect(DisconnectReason.PAIRING_NEGOTIATION_FAILED, status)
-                    synchronized(gattMutex) { gatt?.disconnect() }
-                } else {
-                    startAuthentication { this.handleAuthenticationComplete() }
-                }
-                val client = fetchClient(service.uuid)
-                if (client != null && client.containsCharacteristic(characteristic.uuid)) {
-                    client.processServiceData(characteristic.uuid, value, status, false)
-                }
-            }
-            else -> {
-                processNextAttributeOperation(true)
-                val client = fetchClient(service.uuid)
-                if (client != null && client.containsCharacteristic(characteristic.uuid)) {
-                    client.processServiceData(characteristic.uuid, value, status, false)
-                }
-            }
-        }
-    }
-
-    fun handleCharacteristicValueUpdated(service: BluetoothGattService, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+    internal fun handleCharacteristicValueUpdated(service: BluetoothGattService, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
         val client = fetchClient(service.uuid)
         if (client != null && client.containsCharacteristic(characteristic.uuid)) {
             client.processServiceData(characteristic.uuid, value, BleGattBase.ATT_SUCCESS, true)
@@ -688,17 +743,60 @@ class BDDeviceSessionImpl internal constructor(
         }
     }
 
-    fun handleDescriptorRead(descriptor: BluetoothGattDescriptor?, value: ByteArray?, status: Int) {
+    internal fun handleDescriptorRead(descriptor: BluetoothGattDescriptor?, value: ByteArray?, status: Int) {
         d(TAG, "onDescriptorRead status: $status")
-        processNextAttributeOperation(true)
+    }
+
+    private data class AttributeCompletion(
+        val gatt: BluetoothGatt,
+        val generation: Long,
+        val operation: AttributeOperation
+    )
+
+    private fun beginAttributeCompletion(
+        callbackGatt: BluetoothGatt,
+        command: AttributeOperationCommand,
+        characteristic: BluetoothGattCharacteristic,
+        descriptor: BluetoothGattDescriptor? = null
+    ): AttributeCompletion? = synchronized(gattMutex) {
+        val operation = attOperations.peek()
+        if (!gattActive || gatt !== callbackGatt ||
+            operation == null || !operation.awaitingCallback ||
+            operation.attributeOperation != command ||
+            operation.characteristic !== characteristic ||
+            (command == AttributeOperationCommand.DESCRIPTOR_WRITE && operation.descriptor !== descriptor)
+        ) {
+            w(TAG, "Ignoring unmatched attribute callback")
+            return@synchronized null
+        }
+        operation.awaitingCallback = false
+        operation.completionInProgress = true
+        AttributeCompletion(callbackGatt, gattGeneration, operation)
+    }
+
+    private fun isCurrent(completion: AttributeCompletion): Boolean =
+        gattActive && gatt === completion.gatt &&
+            gattGeneration == completion.generation && attOperations.peek() === completion.operation
+
+    private fun finishAttributeCompletion(completion: AttributeCompletion) {
+        synchronized(gattMutex) {
+            if (!isCurrent(completion)) return
+            completion.operation.completionInProgress = false
+            processNextAttributeOperation(true)
+        }
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    fun handleDescriptorWrite(service: BluetoothGattService, characteristic: BluetoothGattCharacteristic, value: ByteArray?, status: Int) {
-        d(TAG, "onDescriptorWrite uuid: " + characteristic.uuid.toString() + " status: " + status)
-        when (status) {
-            BleGattBase.ATT_INSUFFICIENT_AUTHENTICATION, BleGattBase.ATT_INSUFFICIENT_ENCRYPTION -> {
-                e(TAG, "Attribute operation descriptor write failed due the reason: $status")
+    private fun deliverAttributeCompletion(
+        completion: AttributeCompletion,
+        status: Int,
+        deliver: () -> Unit
+    ) {
+        val isSecurityError = status == BleGattBase.ATT_INSUFFICIENT_AUTHENTICATION ||
+            status == BleGattBase.ATT_INSUFFICIENT_ENCRYPTION
+        val shouldAuthenticate = if (isSecurityError) {
+            synchronized(gattMutex) {
+                if (!isCurrent(completion)) return
                 markDisconnect(
                     if (status == BleGattBase.ATT_INSUFFICIENT_AUTHENTICATION) {
                         DisconnectReason.INSUFFICIENT_AUTHENTICATION
@@ -709,35 +807,89 @@ class BDDeviceSessionImpl internal constructor(
                 )
                 if (pairingInformationWasRemoved()) {
                     markDisconnect(DisconnectReason.PAIRING_INFORMATION_REMOVED, status)
-                    synchronized(gattMutex) { gatt?.disconnect() }
+                    completion.gatt.disconnect()
+                    false
                 } else if (recordSecurityRecoveryAttempt()) {
                     markDisconnect(DisconnectReason.PAIRING_NEGOTIATION_FAILED, status)
-                    synchronized(gattMutex) { gatt?.disconnect() }
+                    completion.gatt.disconnect()
+                    false
                 } else {
-                    startAuthentication { this.handleAuthenticationComplete() }
-                }
-                val disable = byteArrayOf(0x00, 0x00)
-                var activated = !disable.contentEquals(value)
-                if (status != BleGattBase.ATT_SUCCESS) activated = false
-                val client = fetchClient(service.uuid)
-                if (client != null && client.containsCharacteristic(characteristic.uuid)) {
-                    client.descriptorWritten(characteristic.uuid, activated, status)
+                    true
                 }
             }
-            else -> {
-                processNextAttributeOperation(true)
-                val disable = byteArrayOf(0x00, 0x00)
-                var activated = !disable.contentEquals(value)
-                if (status != BleGattBase.ATT_SUCCESS) activated = false
-                val client = fetchClient(service.uuid)
+        } else {
+            false
+        }
+        try {
+            if (synchronized(gattMutex) { isCurrent(completion) }) deliver()
+        } finally {
+            synchronized(gattMutex) {
+                if (isCurrent(completion) &&
+                    completion.operation.attributeOperation == AttributeOperationCommand.CHARACTERISTIC_WRITE
+                ) characteristicWriteInFlight = false
+            }
+            if (isSecurityError) {
+                if (shouldAuthenticate) startAuthentication(completion)
+            } else {
+                finishAttributeCompletion(completion)
+            }
+        }
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    internal fun handleDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) = enqueueClientEvent {
+        val characteristic = descriptor.characteristic
+        val completion = beginAttributeCompletion(
+            gatt, AttributeOperationCommand.DESCRIPTOR_WRITE, characteristic, descriptor
+        ) ?: return@enqueueClientEvent
+        deliverAttributeCompletion(completion, status) {
+            val client = fetchClient(characteristic.service.uuid)
+            if (client != null && client.containsCharacteristic(characteristic.uuid)) {
+                client.descriptorWritten(
+                    characteristic.uuid, status == BleGattBase.ATT_SUCCESS && completion.operation.isEnable, status
+                )
+            }
+        }
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    internal fun handleCharacteristicRead(
+        gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray, status: Int
+    ) {
+        val snapshot = value.copyOf()
+        enqueueClientEvent {
+            val completion = beginAttributeCompletion(
+                gatt, AttributeOperationCommand.CHARACTERISTIC_READ, characteristic
+            ) ?: return@enqueueClientEvent
+            deliverAttributeCompletion(completion, status) {
+                val client = fetchClient(characteristic.service.uuid)
                 if (client != null && client.containsCharacteristic(characteristic.uuid)) {
-                    client.descriptorWritten(characteristic.uuid, activated, status)
+                    client.processServiceData(characteristic.uuid, snapshot, status, false)
                 }
             }
         }
     }
 
-    fun handleMtuChanged(mtu: Int, status: Int) {
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    internal fun handleCharacteristicWrite(
+        gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int
+    ) = enqueueClientEvent {
+        val completion = beginAttributeCompletion(
+            gatt, AttributeOperationCommand.CHARACTERISTIC_WRITE, characteristic
+        ) ?: return@enqueueClientEvent
+        deliverAttributeCompletion(completion, status) {
+            val client = fetchClient(characteristic.service.uuid)
+            if (client != null && client.containsCharacteristic(characteristic.uuid)) {
+                if (completion.operation.isWithResponse) {
+                    client.processServiceDataWrittenWithResponse(characteristic.uuid, status)
+                } else {
+                    client.processServiceDataWritten(characteristic.uuid, status)
+                }
+            }
+        }
+    }
+
+    internal fun handleMtuChanged(mtu: Int, status: Int) {
         d(TAG, "handleMtuChanged status: $status mtu: $mtu")
         if (status == BleGattBase.ATT_SUCCESS) {
             for (gattClient in clients) {
@@ -746,38 +898,11 @@ class BDDeviceSessionImpl internal constructor(
         }
     }
 
-    fun handleAuthenticationComplete() {
-        processNextAttributeOperation(false)
-        for (gattClient in clients) {
-            gattClient.authenticationCompleted()
-        }
-    }
-
-    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    private fun handleAuthenticationFailed(e: Throwable) {
-        if (disconnectReason != BleDeviceSession.DisconnectReason.PAIRING_INFORMATION_REMOVED &&
-            (disconnectReason == BleDeviceSession.DisconnectReason.INSUFFICIENT_AUTHENTICATION ||
-                    disconnectReason == BleDeviceSession.DisconnectReason.INSUFFICIENT_ENCRYPTION)
-        ) {
-            markDisconnect(
-                BleDeviceSession.DisconnectReason.PAIRING_NEGOTIATION_FAILED,
-                disconnectStatus
-            )
-            synchronized(gattMutex) {
-                gatt?.disconnect()
-            }
-        }
-        processNextAttributeOperation(false)
-        for (gattClient in clients) {
-            gattClient.authenticationFailed(e)
-        }
-    }
-
-    fun processNextAttributeOperation(remove: Boolean) {
+    fun processNextAttributeOperation(remove: Boolean): Unit = synchronized(gattMutex) {
         if (!attOperations.isEmpty()) {
             try {
                 if (remove) {
-                    attOperations.take()
+                    attOperations.poll()
                 }
                 if (!attOperations.isEmpty()) {
                     val operation = Objects.requireNonNull(attOperations.peek())
@@ -795,8 +920,10 @@ class BDDeviceSessionImpl internal constructor(
                     } catch (gattNotInitialized: BleGattNotInitialized) {
                         e(TAG, "attribute operation failed due to reason gatt not initialized, ALL att operations will be removed")
                         attOperations.clear()
-                    } catch (throwable: Throwable) {
-                        // fatal / unknown
+                    } catch (exception: Exception) {
+                        e(TAG, "Attribute operation failed: $exception")
+                        operation.awaitingCallback = false
+                        characteristicWriteInFlight = false
                         attOperations.clear()
                     }
                 }
@@ -807,19 +934,75 @@ class BDDeviceSessionImpl internal constructor(
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-    private fun startAuthentication(complete: () -> Unit) {
-        scope.launch {
+    private fun startAuthentication(completion: AttributeCompletion) {
+        var cancellationHandle: DisposableHandle? = null
+        val authenticationJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 delay(500)
-                authenticate()
-                handler.post { complete() }
-            } catch (e: Throwable) {
-                handler.post { handleAuthenticationFailed(e) }
+                if (!synchronized(gattMutex) { isCurrent(completion) }) return@launch
+                authenticate(completion)
+                handler.post { enqueueClientEvent { finishAuthentication(completion, null) } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                handler.post { enqueueClientEvent { finishAuthentication(completion, error) } }
+            } finally {
+                cancellationHandle?.dispose()
             }
+        }
+        val retryJob = completion.operation.retryJob
+        // Bonding can remain pending indefinitely after the caller starts cancelling. The retry job is a
+        // standalone signal, so it completes as soon as it is cancelled.
+        cancellationHandle = retryJob?.invokeOnCompletion {
+            clientEventScope.launch {
+                enqueueClientEvent {
+                    val waiting = synchronized(gattMutex) {
+                        isCurrent(completion) && completion.operation.completionInProgress
+                    }
+                    if (waiting) {
+                        authenticationJob.cancel()
+                        finishAuthentication(completion, null)
+                    }
+                }
+            }
+        }
+        authenticationJob.start()
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private fun finishAuthentication(completion: AttributeCompletion, error: Exception?) {
+        var abandoned = false
+        synchronized(gattMutex) {
+            if (!isCurrent(completion)) return
+            // This check commits authentication recovery; later cancellation waits for its result.
+            if (completion.operation.retryJob?.isActive == false) {
+                completion.operation.completionInProgress = false
+                processNextAttributeOperation(true)
+                abandoned = true
+            } else if (error != null) {
+                markDisconnect(DisconnectReason.PAIRING_NEGOTIATION_FAILED, disconnectStatus)
+                completion.gatt.disconnect()
+            } else {
+                completion.operation.completionInProgress = false
+                processNextAttributeOperation(false)
+                if (completion.operation.retryJob != null &&
+                    !completion.operation.awaitingCallback
+                ) {
+                    if (attOperations.peek() === completion.operation) processNextAttributeOperation(true)
+                    abandoned = true
+                }
+            }
+        }
+        if (abandoned) {
+            completion.operation.retryDiscarded?.invoke()
+            return
+        }
+        for (client in clients) {
+            if (error == null) client.authenticationCompleted() else client.authenticationFailed(error)
         }
     }
 
-    fun handleRssiRead(rssi: Int, status: Int) {
+    internal fun handleRssiRead(rssi: Int, status: Int) {
         if (status == BleGattBase.ATT_SUCCESS) {
             ChannelUtils.emitNext(rssiObservers) { channel -> channel.trySend(rssi) }
         } else {

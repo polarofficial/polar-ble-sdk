@@ -714,6 +714,26 @@ final class PolarOfflineRecordingApiTests: XCTestCase {
         XCTAssertEqual(try awaitSingleAsync { [self] in try await pmdApi.getOfflineRecordingStatus(deviceId) }[.pressure], false)
     }
 
+    func test_getOfflineRecordingStatus_derivedMeasurementActive_reportedSeparatelyFromAcc() throws {
+        setUpPmdApi()
+        mockPmdClient.readMeasurementStatusReturnValue = .success([
+            (.acc, .no_measurement_active),
+            (.derivedMeasurement, .offline_measurement_active)
+        ])
+        let result = try awaitSingleAsync { [self] in try await pmdApi.getOfflineRecordingStatus(deviceId) }
+        XCTAssertEqual(result[.derivedMeasurement], true)
+        XCTAssertEqual(result[.acc], false)
+    }
+
+    func test_getOfflineRecordingTriggerSetup_returnsDerivedMeasurementTrigger_whenDeviceReportsDerivedTrigger() throws {
+        setUpPmdApi()
+        mockPmdClient.getOfflineRecordingTriggerStatusReturnValue = .success(
+            PmdOfflineTrigger(triggerMode: .systemStart, triggers: [.derivedMeasurement: (.enabled, nil)]))
+        let trigger = try awaitSingleAsync { [self] in try await pmdApi.getOfflineRecordingTriggerSetup(deviceId) }
+        XCTAssertEqual(trigger.triggerMode, .triggerSystemStart)
+        XCTAssertEqual(Array(trigger.triggerFeatures.keys), [.derivedMeasurement])
+    }
+
     func test_getOfflineRecordingStatus_multipleFeatures_allMappedCorrectly() throws {
         setUpPmdApi()
         mockPmdClient.readMeasurementStatusReturnValue = .success([

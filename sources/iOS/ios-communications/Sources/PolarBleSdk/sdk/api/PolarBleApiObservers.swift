@@ -122,6 +122,9 @@ public enum PolarBleDeviceCommand: Equatable {
 
 public enum PolarBleRecoveryAction: Equatable {
     /// No pairing-specific action is required. Use normal disconnect handling.
+    /// The SDK also reports `.none` with `.connectionLost` when it stopped automatic
+    /// reconnection after too many failed attempts. Do not wait for `deviceConnected`.
+    /// Offer a manual `connectToDevice` instead.
     case none
     /// Restore the BLE session first. After `deviceConnected`, retry the failed
     /// idempotent SDK operation or setup. Do not blindly replay non-idempotent

@@ -18,6 +18,7 @@ struct ContentView: View {
     @State private var isSearchingDevices = false
     @State private var connectedDevicesText = ""
     @State private var showHrBroadcastView = false
+    @State private var showAppSettings = false
 
     @EnvironmentObject private var bleSdkManager: PolarBleSdkManager
     @EnvironmentObject private var bleDeviceManager: PolarBleDeviceManager
@@ -70,13 +71,20 @@ struct ContentView: View {
                 }
                 Spacer()
             }
+            Button("appSettings.title") {
+                showAppSettings = true
+            }
+            .accessibilityIdentifier("psdc.appSettings.open")
+            .sheet(isPresented: $showAppSettings) {
+                AppSettingsView(activeAutomaticHr: appState.activeAutomaticHr)
+            }
             VStack(spacing: 10) {
                 if !bleSdkManager.isBluetoothOn {
                     Text("Bluetooth OFF")
                         .bold()
                         .foregroundColor(.red)
                 }
-                
+
                 Group {
                     switch bleSdkManager.deviceConnectionState {
                     case .noDevice:
@@ -335,6 +343,36 @@ struct ContentView: View {
             appState.switchTo(nextSdkManager)
         } else {
             appState.switchTo(deviceManager.makeSdkManager())
+        }
+    }
+}
+
+private struct AppSettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(AppState.automaticHrKey) private var automaticHr = true
+    let activeAutomaticHr: Bool
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("appSettings.heartRate")) {
+                    Toggle("appSettings.automaticHr", isOn: $automaticHr)
+                        .accessibilityIdentifier("psdc.appSettings.automaticHr")
+                    Text("appSettings.automaticHr.help")
+                        .font(.footnote)
+                    if automaticHr != activeAutomaticHr {
+                        Text(LocalizedStringKey(activeAutomaticHr ? "appSettings.restart.activeOn" : "appSettings.restart.activeOff"))
+                            .accessibilityIdentifier("psdc.appSettings.restartRequired")
+                    }
+                }
+            }
+            .navigationTitle("appSettings.title")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("appSettings.done") { dismiss() }
+                        .accessibilityIdentifier("psdc.appSettings.done")
+                }
+            }
         }
     }
 }

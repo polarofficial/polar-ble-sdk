@@ -24,7 +24,334 @@ class BleGattClientBaseTest: XCTestCase {
         bleGattClientBase = nil
     }
 
+    func testInvalidateConnectionScopeKeepsClientStateByDefault() {
+        // Arrange
+        bleGattClientBase.setServiceDiscovered(true)
+
+        // Act
+        bleGattClientBase.invalidateConnectionScope()
+
+        // Assert: only disconnected() tears down the client state
+        XCTAssertTrue(bleGattClientBase.isServiceDiscovered())
+    }
+
     // MARK: - Helper
+
+    func testQueuedEnableDisableEnableWaitForTheirOwnCallbacks() {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBUUID(string: "2a37")
+        var completions: [String] = []
+        let first = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in completions.append("first") }, receiveValue: { _ in })
+        let disable = client.disableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in completions.append("disable") }, receiveValue: { _ in })
+        let second = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in completions.append("second") }, receiveValue: { _ in })
+
+        XCTAssertEqual(transport.setCharacteristicsNotifyCache.map(\.notify), [true, false, true])
+        XCTAssertTrue(completions.isEmpty)
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        XCTAssertEqual(completions, ["first"])
+        client.notifyDescriptorWritten(characteristic, enabled: false, err: 0)
+        XCTAssertEqual(completions, ["first", "disable"])
+        XCTAssertTrue(client.containsNotifyCharacteristic(characteristic))
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        XCTAssertEqual(completions, ["first", "disable", "second"])
+        XCTAssertTrue(client.isCharacteristicNotificationEnabled(characteristic))
+        withExtendedLifetime((first, disable, second)) {}
+    }
+
+    func testCancelledWriteCallbackDoesNotCompleteLaterWrite() {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBUUID(string: "2a37")
+        var secondCompleted = false
+        let first = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in XCTFail("Cancelled write completed") }, receiveValue: { _ in })
+        first.cancel()
+        let disable = client.disableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in }, receiveValue: { _ in })
+        let second = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { if case .finished = $0 { secondCompleted = true } }, receiveValue: { _ in })
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        XCTAssertFalse(secondCompleted)
+        client.notifyDescriptorWritten(characteristic, enabled: false, err: 0)
+        XCTAssertFalse(secondCompleted)
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        XCTAssertTrue(secondCompleted)
+        withExtendedLifetime((disable, second)) {}
+    }
+
+    func testFailedDisableDoesNotCompletePendingEnable() {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBUUID(string: "2a37")
+        client.automaticEnableNotificationsOnConnect(chr: characteristic)
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        var failed = false
+        var enabled = false
+        let disable = client.disableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { if case .failure = $0 { failed = true } }, receiveValue: { _ in })
+        let enable = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { if case .finished = $0 { enabled = true } }, receiveValue: { _ in })
+        client.notifyDescriptorWritten(characteristic, enabled: false, err: 5)
+        XCTAssertTrue(failed)
+        XCTAssertFalse(enabled)
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        XCTAssertTrue(enabled)
+        withExtendedLifetime((disable, enable)) {}
+    }
+
+    func testMismatchedNotificationStateFailsCurrentWriteNotNextWrite() {
+        for requested in [true, false] {
+            let transport = DelayedNotificationTransport()
+            let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+            let characteristic = CBMutableCharacteristic(
+                type: CBUUID(string: "2a37"), properties: [.notify], value: nil, permissions: []
+            )
+            let queue = AtomicList<CBDeviceSessionImpl.NotifyRequest>()
+            client.registerOnDemandNotification(characteristic.uuid)
+            var firstFailed = false
+            var nextSucceeded = false
+            let firstPublisher = requested
+                ? client.enableCharacteristicNotification(chr: characteristic.uuid)
+                : client.disableCharacteristicNotification(chr: characteristic.uuid)
+            let first = firstPublisher.sink(
+                receiveCompletion: { if case .failure = $0 { firstFailed = true } }, receiveValue: { _ in })
+            let nextPublisher = requested
+                ? client.disableCharacteristicNotification(chr: characteristic.uuid)
+                : client.enableCharacteristicNotification(chr: characteristic.uuid)
+            let next = nextPublisher.sink(
+                receiveCompletion: { if case .finished = $0 { nextSucceeded = true } }, receiveValue: { _ in })
+            queue.append((characteristic, requested, false))
+            queue.append((characteristic, !requested, false))
+            let deliver: (Bool, Int, Bool) -> Void = { enabled, status, automatic in
+                CBDeviceSessionImpl.deliverNotification(
+                    to: client, characteristic: characteristic.uuid, enabled: enabled, status: status, automatic: automatic
+                )
+            }
+
+            CBDeviceSessionImpl.handleNotificationCallback(
+                queue, characteristic: characteristic, isNotifying: !requested, errorCode: 0,
+                retry: { _ in false }, deliver: deliver, send: { _, _ in }
+            )
+            XCTAssertTrue(firstFailed)
+            XCTAssertFalse(nextSucceeded)
+            CBDeviceSessionImpl.handleNotificationCallback(
+                queue, characteristic: characteristic, isNotifying: !requested, errorCode: 0,
+                retry: { _ in false }, deliver: deliver, send: { _, _ in }
+            )
+            XCTAssertTrue(nextSucceeded)
+            withExtendedLifetime((first, next)) {}
+        }
+    }
+
+    func testAutomaticCallbackDoesNotCompleteLaterExplicitWrite() {
+        assertAutomaticCallbackDoesNotCompleteLaterExplicitWrite(isNotifying: true)
+    }
+
+    func testMismatchedAutomaticCallbackDoesNotCompleteLaterExplicitWrite() {
+        assertAutomaticCallbackDoesNotCompleteLaterExplicitWrite(isNotifying: false)
+    }
+
+    private func assertAutomaticCallbackDoesNotCompleteLaterExplicitWrite(isNotifying: Bool) {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBMutableCharacteristic(
+            type: CBUUID(string: "2a37"), properties: [.notify], value: nil, permissions: []
+        )
+        client.automaticEnableNotificationsOnConnect(chr: characteristic.uuid)
+        var disabled = false
+        var enabled = false
+        let disable = client.disableCharacteristicNotification(chr: characteristic.uuid).sink(
+            receiveCompletion: { if case .finished = $0 { disabled = true } }, receiveValue: { _ in })
+        let enable = client.enableCharacteristicNotification(chr: characteristic.uuid).sink(
+            receiveCompletion: { if case .finished = $0 { enabled = true } }, receiveValue: { _ in })
+        let queue = AtomicList<CBDeviceSessionImpl.NotifyRequest>()
+        queue.append((characteristic, true, true))
+        queue.append((characteristic, false, false))
+        queue.append((characteristic, true, false))
+        let deliver: (Bool, Int, Bool) -> Void = { requested, status, automatic in
+            CBDeviceSessionImpl.deliverNotification(
+                to: client, characteristic: characteristic.uuid, enabled: requested, status: status, automatic: automatic
+            )
+        }
+
+        CBDeviceSessionImpl.handleNotificationCallback(
+            queue, characteristic: characteristic, isNotifying: isNotifying, errorCode: 0,
+            retry: { _ in false }, deliver: deliver, send: { _, _ in }
+        )
+        XCTAssertFalse(disabled)
+        XCTAssertFalse(enabled)
+        CBDeviceSessionImpl.handleNotificationCallback(
+            queue, characteristic: characteristic, isNotifying: false, errorCode: 0,
+            retry: { _ in false }, deliver: deliver, send: { _, _ in }
+        )
+        XCTAssertTrue(disabled)
+        XCTAssertFalse(enabled)
+        CBDeviceSessionImpl.handleNotificationCallback(
+            queue, characteristic: characteristic, isNotifying: true, errorCode: 0,
+            retry: { _ in false }, deliver: deliver, send: { _, _ in }
+        )
+        XCTAssertTrue(enabled)
+        withExtendedLifetime((disable, enable)) {}
+    }
+
+    func testCancelledDisableRemovesDynamicRegistrationAfterCallback() {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBUUID(string: "2a37")
+        let enable = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in }, receiveValue: { _ in })
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        let disable = client.disableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in XCTFail("Cancelled write completed") }, receiveValue: { _ in })
+        disable.cancel()
+        client.notifyDescriptorWritten(characteristic, enabled: false, err: 0)
+        XCTAssertFalse(client.containsNotifyCharacteristic(characteristic))
+        XCTAssertTrue(client.containsCharacteristic(characteristic))
+        withExtendedLifetime(enable) {}
+    }
+
+    func testTearDownWaitsForDisableOnDisconnectNotification() {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBUUID(string: "2a37")
+        client.automaticEnableNotificationsOnConnect(chr: characteristic, disableOnDisconnect: true)
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        var completed = false
+
+        let subscription = client.tearDown().sink(
+            receiveCompletion: { if case .finished = $0 { completed = true } }, receiveValue: { _ in })
+        XCTAssertFalse(completed)
+        XCTAssertEqual(transport.setCharacteristicsNotifyCache.map(\.notify), [false])
+        client.notifyDescriptorWritten(characteristic, enabled: false, err: 0)
+
+        XCTAssertTrue(completed)
+        withExtendedLifetime(subscription) {}
+    }
+
+    func testHrNotificationsAreStillRegisteredAutomatically() {
+        let client = BleHrClient(gattServiceTransmitter: mockGattServiceTransmitterImpl)
+        XCTAssertTrue(client.containsNotifyCharacteristic(BleHrClient.HR_MEASUREMENT))
+    }
+
+    func testDynamicNotificationIsNotAutomaticallyEnabledAfterDisconnect() {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let dynamic = CBUUID(string: "2a37")
+        let automatic = CBUUID(string: "2a38")
+        client.automaticEnableNotificationsOnConnect(chr: automatic)
+        let subscription = client.enableCharacteristicNotification(chr: dynamic)
+            .sink(receiveCompletion: { _ in }, receiveValue: { _ in })
+        client.disconnected()
+
+        XCTAssertFalse(client.containsNotifyCharacteristic(dynamic))
+        XCTAssertFalse(client.automaticallyEnablesNotification(dynamic))
+        XCTAssertTrue(client.automaticallyEnablesNotification(automatic))
+        withExtendedLifetime(subscription) {}
+    }
+
+    func testDynamicNotificationCanBeEnabledAfterDisconnect() {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBUUID(string: "2a37")
+        let first = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in }, receiveValue: { _ in })
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        client.disconnected()
+        let second = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in }, receiveValue: { _ in })
+
+        XCTAssertEqual(transport.setCharacteristicsNotifyCache.map(\.notify), [true, true])
+        withExtendedLifetime((first, second)) {}
+    }
+
+    func testNotificationWritesCompleteOnlyForMatchingState() {
+        let transport = DelayedNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBUUID(string: "2a37")
+        var enabled = false
+        var disabled = false
+        let enable = client.enableCharacteristicNotification(chr: characteristic).sink(
+            receiveCompletion: { if case .finished = $0 { enabled = true } }, receiveValue: { _ in })
+        let disable = client.disableCharacteristicNotification(chr: characteristic).sink(
+            receiveCompletion: { if case .finished = $0 { disabled = true } }, receiveValue: { _ in })
+
+        XCTAssertEqual(transport.setCharacteristicsNotifyCache.map(\.notify), [true, false])
+        client.notifyDescriptorWritten(characteristic, enabled: false, err: 0)
+        XCTAssertTrue(disabled)
+        XCTAssertFalse(enabled)
+        client.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        XCTAssertTrue(enabled)
+        withExtendedLifetime((enable, disable)) {}
+    }
+
+    func testCancellingOneNotificationWaitDoesNotCancelAnother() {
+        let characteristic = CBUUID(string: "2a37")
+        bleGattClientBase.automaticEnableNotificationsOnConnect(chr: characteristic)
+        var completed = false
+        let first = bleGattClientBase.waitNotificationEnabled(characteristic, checkConnection: true)
+            .sink(receiveCompletion: { _ in }, receiveValue: { _ in })
+        let second = bleGattClientBase.waitNotificationEnabled(characteristic, checkConnection: true)
+            .sink(receiveCompletion: { if case .finished = $0 { completed = true } }, receiveValue: { _ in })
+        first.cancel()
+        bleGattClientBase.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        XCTAssertTrue(completed)
+        withExtendedLifetime(second) {}
+    }
+
+    func testSynchronousNotificationWriteCompletes() {
+        var completed = false
+        let subscription = bleGattClientBase.enableCharacteristicNotification(chr: CBUUID(string: "2a37"))
+            .sink(receiveCompletion: { if case .finished = $0 { completed = true } }, receiveValue: { _ in })
+        XCTAssertTrue(completed)
+        withExtendedLifetime(subscription) {}
+    }
+
+    func testNotificationCanBeReenabledAfterDisable() {
+        let characteristic = CBUUID(string: "2a37")
+        var completions = 0
+        let first = bleGattClientBase.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { if case .finished = $0 { completions += 1 } }, receiveValue: { _ in })
+        let disable = bleGattClientBase.disableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { if case .finished = $0 { completions += 1 } }, receiveValue: { _ in })
+        let second = bleGattClientBase.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { if case .finished = $0 { completions += 1 } }, receiveValue: { _ in })
+        XCTAssertEqual(completions, 3)
+        XCTAssertEqual(mockGattServiceTransmitterImpl.setCharacteristicsNotifyCache.map(\.notify), [true, false, true])
+        withExtendedLifetime((first, disable, second)) {}
+    }
+
+    func testAutomaticNotificationCanBeReenabledAfterDisable() {
+        let characteristic = CBUUID(string: "2a37")
+        bleGattClientBase.automaticEnableNotificationsOnConnect(chr: characteristic)
+        bleGattClientBase.notifyDescriptorWritten(characteristic, enabled: true, err: 0)
+        let disable = bleGattClientBase.disableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in }, receiveValue: { _ in })
+        let enable = bleGattClientBase.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { _ in }, receiveValue: { _ in })
+        XCTAssertEqual(mockGattServiceTransmitterImpl.setCharacteristicsNotifyCache.map(\.notify), [false, true])
+        XCTAssertTrue(bleGattClientBase.containsNotifyCharacteristic(characteristic))
+        withExtendedLifetime((disable, enable)) {}
+    }
+
+    func testFailedEnableCanBeRetried() {
+        let transport = FailingOnceNotificationTransport()
+        let client = BleGattClientBase(serviceUuid: Self.SOME_BLE_SERVICE_UUID, gattServiceTransmitter: transport)
+        let characteristic = CBUUID(string: "2a37")
+        var failed = false
+        var completed = false
+        let first = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { if case .failure = $0 { failed = true } }, receiveValue: { _ in })
+        let second = client.enableCharacteristicNotification(chr: characteristic)
+            .sink(receiveCompletion: { if case .finished = $0 { completed = true } }, receiveValue: { _ in })
+        XCTAssertTrue(failed)
+        XCTAssertTrue(completed)
+        XCTAssertEqual(transport.attempts, 2)
+        withExtendedLifetime((first, second)) {}
+    }
 
     func testAddNotificationCharacteristic() throws {
         // Arrange
@@ -238,6 +565,21 @@ class BleGattClientBaseTest: XCTestCase {
         guard case BleGattException.gattDisconnected = caughtError ?? BleGattException.gattCharacteristicNotFound else {
             return XCTFail("Expected gattDisconnected")
         }
+    }
+}
+
+private final class DelayedNotificationTransport: MockGattServiceTransmitterImpl {
+    override func setCharacteristicNotify(_ parent: BleGattClientBase, serviceUuid: CBUUID, characteristicUuid: CBUUID, notify: Bool) throws {
+        setCharacteristicsNotifyCache.append((characteristicUuid, notify))
+    }
+}
+
+private final class FailingOnceNotificationTransport: MockGattServiceTransmitterImpl {
+    var attempts = 0
+    override func setCharacteristicNotify(_ parent: BleGattClientBase, serviceUuid: CBUUID, characteristicUuid: CBUUID, notify: Bool) throws {
+        attempts += 1
+        if attempts == 1 { throw BleGattException.gattCharacteristicNotFound }
+        parent.notifyDescriptorWritten(characteristicUuid, enabled: notify, err: 0)
     }
 }
 

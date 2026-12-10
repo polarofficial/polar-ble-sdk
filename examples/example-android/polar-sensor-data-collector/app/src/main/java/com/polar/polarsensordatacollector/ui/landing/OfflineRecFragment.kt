@@ -23,6 +23,7 @@ import com.polar.sdk.api.PolarBleApi.PolarDeviceDataType
 import com.polar.sdk.api.model.PolarSensorSetting.SettingType
 import dagger.hilt.android.AndroidEntryPoint
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.rx3.await
 
@@ -64,9 +65,14 @@ class OfflineRecFragment : Fragment(R.layout.fragment_offline_rec) {
     private lateinit var setOfflineTriggersButton: Button
 
     private lateinit var selectedDeviceId: String
+    private var awaitingResumeRefresh = true
+    private var resumeRefreshWaitJob: Job? = null
+    private var displayedRecordingFeatures: Set<PolarDeviceDataType>? = null
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         selectedDeviceId = arguments?.getString(ONLINE_OFFLINE_KEY_DEVICE_ID) ?: throw Exception("OfflineRecFragment has no deviceId")
+        awaitingResumeRefresh = true
+        displayedRecordingFeatures = null
 
         setupViews(view)
 
@@ -119,6 +125,32 @@ class OfflineRecFragment : Fragment(R.layout.fragment_offline_rec) {
             val navigateToTriggers = MainFragmentDirections.offlineRecNavToTriggerAction(selectedDeviceId)
             it.findNavController().navigate(navigateToTriggers)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumeRefreshWaitJob?.cancel()
+        awaitingResumeRefresh = true
+        offlineRecordingStateUpdate(offlineViewModel.uiOfflineRecordingState.value)
+        val refresh = offlineViewModel.refreshOfflineRecordingStatus()
+        resumeRefreshWaitJob = viewLifecycleOwner.lifecycleScope.launch {
+            refresh?.join()
+            awaitingResumeRefresh = false
+            offlineRecordingStateUpdate(offlineViewModel.uiOfflineRecordingState.value)
+        }
+    }
+
+    override fun onPause() {
+        resumeRefreshWaitJob?.cancel()
+        awaitingResumeRefresh = true
+        offlineRecStartSelectedButton.isEnabled = false
+        for (feature in PolarDeviceDataType.values()) {
+            if (feature == PolarDeviceDataType.DERIVED_MEASUREMENT) continue
+            getOfflineRecStartStopButton(feature).isEnabled = false
+            getOfflineRecCheckBox(feature).isEnabled = false
+            getOfflineRecSettingsButtonView(feature)?.isEnabled = false
+        }
+        super.onPause()
     }
 
     private fun availableFeaturesUpdate(streamingFeatureUiState: AvailableOfflineRecordingsState) {
@@ -178,7 +210,17 @@ class OfflineRecFragment : Fragment(R.layout.fragment_offline_rec) {
                 Log.e(TAG, settingsSelectionFailed, e)
                 showToast(settingsSelectionFailed)
             } finally {
-                getOfflineRecSettingsButtonView(availableStreamSettingsUiState.feature)?.isEnabled = true
+                val feature = availableStreamSettingsUiState.feature
+                val stateFeatures = when (val state = offlineViewModel.uiOfflineRecordingState.value) {
+                    is OfflineRecordingUiState.Enabled -> state.recordingFeatures
+                    is OfflineRecordingUiState.Refreshing -> state.recordingFeatures
+                    is OfflineRecordingUiState.FetchingStatus -> null
+                }
+                val isRecording = stateFeatures?.let {
+                    feature in it || (feature == PolarDeviceDataType.ACC && PolarDeviceDataType.DERIVED_MEASUREMENT in it)
+                } ?: true
+                getOfflineRecSettingsButtonView(feature)?.isEnabled = !awaitingResumeRefresh &&
+                    stateFeatures?.toSet() == displayedRecordingFeatures && !isRecording
             }
         }
     }
@@ -186,6 +228,15 @@ class OfflineRecFragment : Fragment(R.layout.fragment_offline_rec) {
     private fun askStreamSettingsFromUser(identifier: String, feature: PolarDeviceDataType) {
         getOfflineRecSettingsButtonView(feature)?.isEnabled = false
         offlineViewModel.requestOfflineRecSettings(identifier = identifier, feature = feature)
+    }
+
+    private fun runWhenRecordingStatusCurrent(action: () -> Unit) {
+        val state = offlineViewModel.uiOfflineRecordingState.value as? OfflineRecordingUiState.Enabled
+        if (awaitingResumeRefresh || state == null || state.recordingFeatures.toSet() != displayedRecordingFeatures) {
+            showToast(getString(R.string.wait_for_status))
+            return
+        }
+        action()
     }
 
     private fun setupViews(view: View) {
@@ -247,35 +298,63 @@ class OfflineRecFragment : Fragment(R.layout.fragment_offline_rec) {
     private fun offlineRecordingStateUpdate(offlineRecordingUiState: OfflineRecordingUiState) {
         Log.d(TAG, "offlineRecordingStateUpdate $offlineRecordingUiState")
         when (offlineRecordingUiState) {
-            is OfflineRecordingUiState.Enabled -> {
+            is OfflineRecordingUiState.Enabled, is OfflineRecordingUiState.Refreshing -> {
+                val controlsEnabled = !awaitingResumeRefresh && offlineRecordingUiState is OfflineRecordingUiState.Enabled
+                val recordingFeatures = when (offlineRecordingUiState) {
+                    is OfflineRecordingUiState.Enabled -> offlineRecordingUiState.recordingFeatures
+                    is OfflineRecordingUiState.Refreshing -> offlineRecordingUiState.recordingFeatures
+                    else -> error("Unexpected recording state")
+                }
+                val recordingFeatureSet = recordingFeatures.toSet()
+                if (!awaitingResumeRefresh && offlineRecStartSelectedButton.isEnabled &&
+                    displayedRecordingFeatures == recordingFeatureSet) {
+                    // A background refresh must not toggle the controls or reset selections.
+                    return
+                }
 
-                offlineRecStartSelectedButton.isEnabled = true
+                offlineRecStartSelectedButton.isEnabled = controlsEnabled
                 offlineRecStartSelectedButton.setOnClickListener {
-                    startAllSelected()
+                    runWhenRecordingStatusCurrent { startAllSelected() }
                 }
                 offlineRecStartSelectedButton.setText(R.string.start_selected)
 
                 for (feature in PolarDeviceDataType.values()) {
                     if (feature == PolarDeviceDataType.DERIVED_MEASUREMENT) continue
                     
-                    val isRecording = offlineRecordingUiState.recordingFeatures.contains(feature) ||
+                    val isRecording = recordingFeatures.contains(feature) ||
                             (feature == PolarDeviceDataType.ACC &&
-                                    offlineRecordingUiState.recordingFeatures.contains(PolarDeviceDataType.DERIVED_MEASUREMENT))
+                                    recordingFeatures.contains(PolarDeviceDataType.DERIVED_MEASUREMENT))
 
+                    getOfflineRecStartStopButton(feature).isEnabled = controlsEnabled
                     if (isRecording) {
-                        offlineRecCheckBox(feature = feature, isRecording = true)
-                        offlineRecSettingsButton(feature = feature, isRecording = true)
+                        offlineRecCheckBox(feature = feature, isRecording = true, controlsEnabled = controlsEnabled)
+                        offlineRecSettingsButton(feature = feature, isRecording = true, controlsEnabled = controlsEnabled)
                         offlineRecStartStopButton(feature = feature, isRecording = true)
                     } else {
                         offlineRecStartStopButton(feature = feature, isRecording = false)
-                        offlineRecSettingsButton(feature = feature, isRecording = false)
-                        offlineRecCheckBox(feature = feature, isRecording = false)
+                        offlineRecSettingsButton(feature = feature, isRecording = false, controlsEnabled = controlsEnabled)
+                        offlineRecCheckBox(feature = feature, isRecording = false, controlsEnabled = controlsEnabled)
                     }
                 }
+                displayedRecordingFeatures = recordingFeatureSet
             }
             is OfflineRecordingUiState.FetchingStatus -> {
+                displayedRecordingFeatures = null
                 offlineRecStartSelectedButton.isEnabled = false
                 offlineRecStartSelectedButton.setText(R.string.wait_for_status)
+                for (feature in PolarDeviceDataType.values()) {
+                    if (feature == PolarDeviceDataType.DERIVED_MEASUREMENT) continue
+                    getOfflineRecStartStopButton(feature).apply {
+                        isEnabled = false
+                        setText(R.string.wait_for_status)
+                        setTextColor(resources.getColor(R.color.secondaryColor, null))
+                    }
+                    getOfflineRecCheckBox(feature).apply {
+                        isEnabled = false
+                        isChecked = false
+                    }
+                    getOfflineRecSettingsButtonView(feature)?.isEnabled = false
+                }
             }
         }
     }
@@ -342,20 +421,18 @@ class OfflineRecFragment : Fragment(R.layout.fragment_offline_rec) {
         }
     }
 
-    private fun offlineRecCheckBox(feature: PolarDeviceDataType, isRecording: Boolean) {
+    private fun offlineRecCheckBox(feature: PolarDeviceDataType, isRecording: Boolean, controlsEnabled: Boolean) {
         val cb = getOfflineRecCheckBox(feature)
         cb.isChecked = isRecording
-        cb.isEnabled = !isRecording
+        cb.isEnabled = controlsEnabled && !isRecording
     }
 
-    private fun offlineRecSettingsButton(feature: PolarDeviceDataType, isRecording: Boolean) {
+    private fun offlineRecSettingsButton(feature: PolarDeviceDataType, isRecording: Boolean, controlsEnabled: Boolean) {
         val settingsButton = getOfflineRecSettingsButtonView(feature)
-        if (isRecording) {
-            settingsButton?.isEnabled = false
-        } else {
-            settingsButton?.isEnabled = true
+        settingsButton?.isEnabled = controlsEnabled && !isRecording
+        if (!isRecording) {
             settingsButton?.setOnClickListener {
-                askStreamSettingsFromUser(selectedDeviceId, feature)
+                runWhenRecordingStatusCurrent { askStreamSettingsFromUser(selectedDeviceId, feature) }
             }
         }
     }
@@ -366,13 +443,13 @@ class OfflineRecFragment : Fragment(R.layout.fragment_offline_rec) {
             button.setText(R.string.stop_uppercase)
             button.setTextColor(resources.getColor(R.color.colorButtonRecording, null))
             button.setOnClickListener {
-                offlineViewModel.stopOfflineRecording(features = listOf(feature))
+                runWhenRecordingStatusCurrent { offlineViewModel.stopOfflineRecording(features = listOf(feature)) }
             }
         } else {
             button.setText(R.string.start_uppercase)
             button.setTextColor(resources.getColor(R.color.secondaryColor, null))
             button.setOnClickListener {
-                offlineViewModel.startOfflineRecording(features = listOf(feature))
+                runWhenRecordingStatusCurrent { offlineViewModel.startOfflineRecording(features = listOf(feature)) }
             }
         }
     }

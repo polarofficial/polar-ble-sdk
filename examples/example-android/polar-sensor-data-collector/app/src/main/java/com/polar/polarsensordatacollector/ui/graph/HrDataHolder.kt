@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+const val HR_BUFFER_SIZE = 300
+
 object HrDataHolder {
     private const val TAG = "HrDataHolder"
 
@@ -20,11 +22,14 @@ object HrDataHolder {
     private val _hrState = MutableStateFlow(HrState())
     val hrState: StateFlow<HrState> = _hrState.asStateFlow()
 
-    private val hrSamplesList = mutableListOf<HrSample>()
+    private val hrSamplesList = ArrayDeque<HrSample>(HR_BUFFER_SIZE + 1)
 
+    // Callers use many threads. Lock to protect the list.
+    @Synchronized
     fun updateHr(hr: Int) {
         val sample = HrSample(hr)
-        hrSamplesList.add(sample)
+        hrSamplesList.addLast(sample)
+        if (hrSamplesList.size > HR_BUFFER_SIZE) hrSamplesList.removeFirst()
 
         val newState = HrState(
             hrSamples = hrSamplesList.toList(),
@@ -33,6 +38,7 @@ object HrDataHolder {
         _hrState.value = newState
     }
 
+    @Synchronized
     fun clear() {
         hrSamplesList.clear()
         _hrState.value = HrState()

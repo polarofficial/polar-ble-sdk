@@ -538,6 +538,143 @@ final class PolarBleApiImplRestServiceTests: XCTestCase {
         XCTAssertEqual(result[0].count, 1)
     }
 
+    // MARK: - Tests for raw REST API events
+
+    private func appendRestEvents(_ events: [Data]) {
+        mockClient.receiveNotificationCalls.append(
+            (Protocol_PbPFtpDevToHostNotification.restApiEvent.rawValue, events, false)
+        )
+    }
+
+    func testReceiveRestApiEventDataReturnsUnchangedBytes() throws {
+        let raw = Data(#"{"b":1,"a":18446744073709551615,"c":1.0}"#.utf8)
+        appendRestEvents([raw])
+
+        let result = try collectAllAsync(api.receiveRestApiEventData(identifier: deviceId))
+
+        XCTAssertEqual(result, [[raw]])
+    }
+
+    func testReceiveRestApiEventDataReturnsInflatedCompressedData() throws {
+        let raw = Data(#"{"b":1,"a":2}"#.utf8)
+        guard let compressed = raw.deflated(512) else { return XCTFail("Failed to compress test data") }
+        mockClient.receiveNotificationCalls.append(
+            (Protocol_PbPFtpDevToHostNotification.restApiEvent.rawValue, [compressed], true)
+        )
+
+        let result = try collectAllAsync(api.receiveRestApiEventData(identifier: deviceId))
+
+        XCTAssertEqual(result, [[raw]])
+    }
+
+    func testReceiveRestApiEventDataFailsWhenFtpClientMissing() {
+        let noFtpApi = PolarBleApiImplWithNoFtpSession(mockDeviceSession: MockNoFtpClientBleDeviceSession())
+
+        let error = awaitStreamError(noFtpApi.receiveRestApiEventData(identifier: deviceId))
+
+        XCTAssertNotNil(error)
+    }
+
+    func testReceiveRestApiEventDataFailsOnInvalidCompressedData() {
+        mockClient.receiveNotificationCalls.append(
+            (Protocol_PbPFtpDevToHostNotification.restApiEvent.rawValue, [Data([0x01, 0x02, 0x03, 0x04])], true)
+        )
+
+        let error = awaitStreamError(api.receiveRestApiEventData(identifier: deviceId))
+
+        guard case PolarErrors.messageDecodeFailed? = error else {
+            return XCTFail("Unexpected error \(String(describing: error))")
+        }
+    }
+
+    func testReceiveRestApiEventDataPassesPlainJsonMarkedCompressed() throws {
+        let raw = Data(#"{"a":1}"#.utf8)
+        mockClient.receiveNotificationCalls.append(
+            (Protocol_PbPFtpDevToHostNotification.restApiEvent.rawValue, [raw], true)
+        )
+
+        let result = try collectAllAsync(api.receiveRestApiEventData(identifier: deviceId))
+
+        XCTAssertEqual(result, [[raw]])
+    }
+
+    func testRestApiEventStreamsFailWhenSessionLookupFails() {
+        let pfcApi = MockPfcBleApiImpl(mockPfcSession: MockPfcBleDeviceSession(
+            mockPfcClient: MockBlePfcClient(gattServiceTransmitter: MockPolarGattServiceTransmitter())))
+
+        guard case PolarErrors.serviceNotFound? = awaitStreamError(pfcApi.receiveRestApiEventData(identifier: deviceId)) else {
+            return XCTFail("Expected serviceNotFound from receiveRestApiEventData")
+        }
+        guard case PolarErrors.serviceNotFound? = awaitStreamError(pfcApi.receiveRestApiEvents(identifier: deviceId, mapper: { $0 })) else {
+            return XCTFail("Expected serviceNotFound from receiveRestApiEvents")
+        }
+    }
+
+    func testDefaultRestApiEventImplementationsEndWithOperationNotSupported() {
+        struct LegacyConformer: PolarRestServiceApi {
+            func listRestApiServices(identifier: String) async throws -> PolarDeviceRestApiServices { fatalError() }
+            func getRestApiDescription(identifier: String, path: String) async throws -> PolarDeviceRestApiServiceDescription { fatalError() }
+            func putNotification(identifier: String, notification: String, path: String) async throws {}
+            func receiveRestApiEvents<T: Decodable>(identifier: String) -> AsyncThrowingStream<[T], Error> { fatalError() }
+        }
+        let legacy = LegacyConformer()
+
+        guard case PolarErrors.operationNotSupported? = awaitStreamError(legacy.receiveRestApiEventData(identifier: deviceId)) else {
+            return XCTFail("Expected operationNotSupported from receiveRestApiEventData")
+        }
+        guard case PolarErrors.operationNotSupported? = awaitStreamError(legacy.receiveRestApiEvents(identifier: deviceId, mapper: { $0 })) else {
+            return XCTFail("Expected operationNotSupported from receiveRestApiEvents")
+        }
+    }
+
+    func testReceiveRestApiEventsWithMapperKeepsJsonText() throws {
+        let first = #"{"b":1,"a":18446744073709551615,"c":1.0}"#
+        let second = #"{"z":true}"#
+        appendRestEvents([Data(first.utf8), Data(second.utf8)])
+
+        let result = try collectAllAsync(api.receiveRestApiEvents(identifier: deviceId, mapper: { $0 }))
+
+        XCTAssertEqual(result, [[first, second]])
+    }
+
+    func testRawRestApiEventStreamsRegisterSubscriberOnCreation() {
+        let broadcastClient = BroadcastingMockBlePsFtpClient(gattServiceTransmitter: MockPolarGattServiceTransmitter())
+        let broadcastApi = PolarBleApiImplWithMockSession(mockDeviceSession: MockBleDeviceSession(mockFtpClient: broadcastClient))
+
+        let dataStream = broadcastApi.receiveRestApiEventData(identifier: deviceId)
+        XCTAssertEqual(broadcastClient.subscriberCount, 1)
+        let mappedStream = broadcastApi.receiveRestApiEvents(identifier: deviceId, mapper: { $0 })
+        XCTAssertEqual(broadcastClient.subscriberCount, 2)
+        _ = (dataStream, mappedStream)
+    }
+
+    func testReceiveRestApiEventsWithMapperPropagatesMapperError() {
+        struct MapperError: Error {}
+        appendRestEvents([Data("{}".utf8)])
+
+        let stream = api.receiveRestApiEvents(identifier: deviceId, mapper: { (_: String) throws -> String in throw MapperError() })
+
+        XCTAssertTrue(awaitStreamError(stream) is MapperError)
+    }
+
+    func testReceiveRestApiEventsWithMapperFailsOnInvalidUtf8() {
+        appendRestEvents([Data([0xFF, 0xFE, 0xFD])])
+
+        let error = awaitStreamError(api.receiveRestApiEvents(identifier: deviceId, mapper: { $0 }))
+
+        guard case PolarErrors.messageDecodeFailed? = error else {
+            return XCTFail("Unexpected error \(String(describing: error))")
+        }
+    }
+
+    func testReceiveRestApiEventsWithMapperFailsWhenFtpClientMissing() {
+        let noFtpApi = PolarBleApiImplWithNoFtpSession(mockDeviceSession: MockNoFtpClientBleDeviceSession())
+
+        let error = awaitStreamError(noFtpApi.receiveRestApiEvents(identifier: deviceId, mapper: { $0 }))
+
+        XCTAssertNotNil(error)
+    }
+
     func testReceiveRestApiEventsThrowsOnFtpClientMissing() throws {
         // Arrange
         let session = MockNoFtpClientBleDeviceSession()

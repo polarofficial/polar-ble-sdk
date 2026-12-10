@@ -5,6 +5,7 @@ import com.polar.androidcommunications.api.ble.model.BleDeviceSession
 import com.polar.androidcommunications.api.ble.model.advertisement.BleAdvertisementContent
 import com.polar.androidcommunications.api.ble.model.gatt.client.BleHrClient
 import com.polar.androidcommunications.api.ble.model.gatt.client.BleHrClient.Companion.HR_SERVICE
+import com.polar.androidcommunications.api.ble.model.gatt.client.BleHrClient.Companion.HR_MEASUREMENT
 import com.polar.androidcommunications.api.ble.model.gatt.client.BleMdsClient
 import com.polar.androidcommunications.api.ble.model.gatt.client.BlePfcClient
 import com.polar.androidcommunications.api.ble.model.gatt.client.pmd.BlePMDClient
@@ -52,6 +53,55 @@ class PolarServiceClientUtilsTest {
 
         // Assert
         Assert.assertEquals(testHrSession.sessionState, BleDeviceSession.DeviceSessionState.SESSION_OPEN)
+    }
+
+    @Test
+    fun `sessionHrClientReady accepts discovered HR measurement without notifications when on demand`() {
+        // Arrange
+        val deviceId = "E123456F"
+        val client = mockk<BleHrClient>()
+        val listener = mockk<BleDeviceListener>()
+        val session = mockk<BleDeviceSession>()
+        val advertisement = mockk<BleAdvertisementContent>()
+        every { listener.deviceSessions() } returns setOf(session)
+        every { session.advertisementContent } returns advertisement
+        every { advertisement.polarDeviceId } returns deviceId
+        every { session.sessionState } returns BleDeviceSession.DeviceSessionState.SESSION_OPEN
+        every { session.fetchClient(HR_SERVICE) } returns client
+        every { client.isServiceDiscovered } returns true
+        every { client.getAvailableCharacteristics() } returns setOf(HR_MEASUREMENT)
+        every { client.getNotificationAtomicInteger(HR_MEASUREMENT) } returns AtomicInteger(-1)
+
+        // Act
+        val ready = PolarServiceClientUtils.sessionHrClientReady(deviceId, listener, false)
+
+        // Assert
+        Assert.assertSame(session, ready)
+        Assert.assertThrows(PolarNotificationNotEnabled::class.java) {
+            PolarServiceClientUtils.sessionHrClientReady(deviceId, listener, true)
+        }
+    }
+
+    @Test
+    fun `sessionHrClientReady rejects missing HR measurement when on demand`() {
+        // Arrange
+        val deviceId = "E123456F"
+        val client = mockk<BleHrClient>()
+        val listener = mockk<BleDeviceListener>()
+        val session = mockk<BleDeviceSession>()
+        val advertisement = mockk<BleAdvertisementContent>()
+        every { listener.deviceSessions() } returns setOf(session)
+        every { session.advertisementContent } returns advertisement
+        every { advertisement.polarDeviceId } returns deviceId
+        every { session.sessionState } returns BleDeviceSession.DeviceSessionState.SESSION_OPEN
+        every { session.fetchClient(HR_SERVICE) } returns client
+        every { client.isServiceDiscovered } returns true
+        every { client.getAvailableCharacteristics() } returns emptySet()
+
+        // Act & Assert
+        Assert.assertThrows(PolarServiceNotAvailable::class.java) {
+            PolarServiceClientUtils.sessionHrClientReady(deviceId, listener, false)
+        }
     }
 
     @Test

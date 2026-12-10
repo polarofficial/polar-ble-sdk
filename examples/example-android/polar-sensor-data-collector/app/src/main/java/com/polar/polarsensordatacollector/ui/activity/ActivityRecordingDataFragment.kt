@@ -9,6 +9,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DataObject
@@ -22,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -89,11 +92,11 @@ fun ShowActivityData(viewModel: ActivityRecordingDataViewModel = viewModel(), on
             val dataTypeString = uiState.data.dataType.toString()
             val intent = Intent().apply {
                 action = Intent.ACTION_SEND_MULTIPLE
-                putExtra(Intent.EXTRA_SUBJECT, "Recorded $dataTypeString data")
+                putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.activity_data_share_subject, dataTypeString))
                 type = "plain/text"
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, arrayListOf(uiState.data.uri))
             }
-            showToast("Data fetched in ${viewModel.elapsedTime} ms", context)
+            showToast(stringResource(R.string.activity_data_fetched_in, viewModel.elapsedTime), context)
             ShowData(
                 onShare = { context.startActivity(intent) },
                 uiState,
@@ -120,15 +123,15 @@ fun ShowIsLoading() {
 
 @Composable
 fun ShowData(onShare: () -> Unit, recording: ActivityDataUiState.FetchedData, context: Context) {
-    Column {
+    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
 
-        Text(text = "Path", style = MaterialTheme.typography.h6)
+        Text(text = stringResource(R.string.path), style = MaterialTheme.typography.h6)
         Text(
             text = recording.data.uri.toString(), modifier = Modifier
                 .padding(8.dp)
         )
 
-        Text(text = "Start time", style = MaterialTheme.typography.h6)
+        Text(text = stringResource(R.string.start_time), style = MaterialTheme.typography.h6)
         Row(
             modifier = Modifier
                 .padding(8.dp)
@@ -183,6 +186,17 @@ fun ShowData(onShare: () -> Unit, recording: ActivityDataUiState.FetchedData, co
                 Text(context.getString(R.string.activity_data_view) )
             }
         }
+
+        if (recording.sleepStatuses.isNotEmpty()) {
+            Text(
+                text = stringResource(R.string.activity_sleep_results_by_date),
+                style = MaterialTheme.typography.h6,
+                modifier = Modifier.padding(8.dp)
+            )
+            recording.sleepStatuses.forEach { status ->
+                Text(status, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
     }
 }
 
@@ -208,13 +222,13 @@ private fun ShowFailed(failure: ActivityDataUiState.Failure) {
     ) {
         Column(modifier = Modifier.align(Alignment.Center)) {
             Column(horizontalAlignment = CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Filled.Warning, "warning", tint = Color.Yellow)
+                Icon(Icons.Filled.Warning, contentDescription = stringResource(R.string.warning), tint = Color.Yellow)
                 Text(text = failure.message, color = Color.Red, textAlign = TextAlign.Center)
 
                 if (failure.throwable != null) {
                     Column {
-                        Text(text = "Details:")
-                        Text(text = "${failure.throwable}")
+                        Text(text = stringResource(R.string.details))
+                        Text(text = failure.throwable.toString())
                     }
                 }
             }
@@ -244,12 +258,13 @@ private fun ShowDataPreview() {
 
     PolarsensordatacollectorTheme(content = {
         Surface {
+            val previewDate = stringResource(R.string.activity_data_preview_date)
             ShowData(
                 onShare = {},
                 recording = ActivityDataUiState.FetchedData(
                     data = ActivityRecordingData(
-                        startDate = "** not implemented yet **",
-                        endDate = "** not implemented yet **",
+                        startDate = previewDate,
+                        endDate = previewDate,
                         uri = Uri.EMPTY,
                         dataType = PolarBleApi.PolarActivityDataType.HR_SAMPLES
                     )
@@ -265,12 +280,13 @@ private fun ShowDataPreview() {
 private fun ShowDataWithOutSettingsPreview() {
     PolarsensordatacollectorTheme(content = {
         Surface {
+            val previewDate = stringResource(R.string.activity_data_preview_date)
             ShowData(
                 onShare = {},
                 recording = ActivityDataUiState.FetchedData(
                     data = ActivityRecordingData(
-                        startDate = "** not implemented yet **",
-                        endDate = "** not implemented yet **",
+                        startDate = previewDate,
+                        endDate = previewDate,
                         uri = Uri.EMPTY,
                         dataType = PolarBleApi.PolarActivityDataType.HR_SAMPLES
                     )
@@ -288,8 +304,8 @@ private fun RecordingFetchFailedPreview() {
         Surface {
             ShowFailed(
                 ActivityDataUiState.Failure(
-                    message = "Recording fetch failed",
-                    throwable = Exception("Some exception")
+                    message = stringResource(R.string.activity_data_preview_failure),
+                    throwable = Exception(stringResource(R.string.activity_data_preview_exception))
                 )
             )
         }

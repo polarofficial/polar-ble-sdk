@@ -114,7 +114,7 @@ tasks.dokkaJavadoc.configure {
 
 protobuf {
     protoc {
-        artifact = "com.google.protobuf:protoc:3.20.0"
+        artifact = "com.google.protobuf:protoc:3.25.5"
     }
     generateProtoTasks {
         all().each { task ->
@@ -128,16 +128,19 @@ protobuf {
 }
 
 dependencies {
-    implementation 'commons-io:commons-io:2.11.0'
+    implementation 'commons-io:commons-io:2.18.0'
     implementation 'androidx.annotation:annotation:1.6.0'
     implementation "androidx.core:core-ktx:1.9.0"
     implementation "org.jetbrains.kotlin:kotlin-stdlib:2.1.20"
-    implementation 'com.google.protobuf:protobuf-javalite:3.20.0'
-    implementation 'com.squareup.retrofit2:retrofit:2.9.0'
-    implementation 'com.squareup.retrofit2:converter-gson:2.9.0'
+    implementation 'com.google.protobuf:protobuf-javalite:3.25.5'
+    implementation 'com.squareup.retrofit2:retrofit:2.11.0'
+    implementation 'com.squareup.retrofit2:converter-gson:2.11.0'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.squareup.okio:okio:3.4.0'
+    implementation 'com.google.code.gson:gson:2.10.1'
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-rx3:1.10.2"
-    sdkImplementation 'com.google.protobuf:protobuf-javalite:3.20.0'
+    sdkImplementation 'com.google.protobuf:protobuf-javalite:3.25.5'
     sdkImplementation 'com.google.flatbuffers:flatbuffers-java:25.2.10'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.mockito:mockito-core:5.23.0'

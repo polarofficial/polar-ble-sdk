@@ -254,6 +254,14 @@ public interface <span class="typeNameLabel"><a href=PolarFirmwareUpdateApi.html
                                         </tr>
                                         
                                         <tr id="i1" class="rowColor">
+                                            <td class="colFirst"><code>abstract Flow&lt;<a href=model/CheckFirmwareUpdateStatus.html>CheckFirmwareUpdateStatus</a>&gt;</code>
+                                            </td>
+                                            <th class="colSecond" scope="row"><code><a href=PolarFirmwareUpdateApi.html#checkFirmwareUpdate(java.lang.String,java.lang.String)>checkFirmwareUpdate</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier, <a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> fmaBaseUrl) </code>
+                                            </th>
+                                            <td class="colLast">Like <a href=PolarFirmwareUpdateApi.html#checkFirmwareUpdate(java.lang.String)>checkFirmwareUpdate</a>, but uses a custom Firmware Management API (FMA) for this call only.</td>
+                                        </tr>
+                                        
+                                        <tr id="i2" class="altColor">
                                             <td class="colFirst"><code>abstract Flow&lt;<a href=model/FirmwareUpdateStatus.html>FirmwareUpdateStatus</a>&gt;</code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=PolarFirmwareUpdateApi.html#updateFirmware(java.lang.String)>updateFirmware</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier) </code>
@@ -261,12 +269,20 @@ public interface <span class="typeNameLabel"><a href=PolarFirmwareUpdateApi.html
                                             <td class="colLast">Updates firmware to given device.</td>
                                         </tr>
                                         
-                                        <tr id="i2" class="altColor">
+                                        <tr id="i3" class="rowColor">
                                             <td class="colFirst"><code>abstract Flow&lt;<a href=model/FirmwareUpdateStatus.html>FirmwareUpdateStatus</a>&gt;</code>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=PolarFirmwareUpdateApi.html#updateFirmware(java.lang.String,java.lang.String)>updateFirmware</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier, <a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> firmwareUrl) </code>
                                             </th>
                                             <td class="colLast">Updates firmware to given device from specific URL.</td>
+                                        </tr>
+                                        
+                                        <tr id="i4" class="altColor">
+                                            <td class="colFirst"><code>abstract Flow&lt;<a href=model/FirmwareUpdateStatus.html>FirmwareUpdateStatus</a>&gt;</code>
+                                            </td>
+                                            <th class="colSecond" scope="row"><code><a href=PolarFirmwareUpdateApi.html#updateFirmwareWithFma(java.lang.String,java.lang.String)>updateFirmwareWithFma</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier, <a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> fmaBaseUrl) </code>
+                                            </th>
+                                            <td class="colLast">Like <a href=PolarFirmwareUpdateApi.html#updateFirmware(java.lang.String)>updateFirmware</a>, but discovers the firmware package through a custom FMA for this call only.</td>
                                         </tr>
                                         
                                         </tbody>
@@ -346,6 +362,40 @@ public interface <span class="typeNameLabel"><a href=PolarFirmwareUpdateApi.html
                                     </li>
                                 </ul>
                                 
+                                <a id="checkFirmwareUpdate(java.lang.String,java.lang.String)">
+                                    <!--   -->
+                                </a>
+                                <ul class=
+                                              "blockList"
+                                          >
+                                    <li class="blockList">
+                                        <h4>checkFirmwareUpdate</h4>
+                                        <pre class="methodSignature"> abstract Flow&lt;<a href=model/CheckFirmwareUpdateStatus.html>CheckFirmwareUpdateStatus</a>&gt; <a href=PolarFirmwareUpdateApi.html#checkFirmwareUpdate(java.lang.String,java.lang.String)>checkFirmwareUpdate</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier, <a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> fmaBaseUrl)</pre>
+                                        <div class="block"><p>Like <a href=PolarFirmwareUpdateApi.html#checkFirmwareUpdate(java.lang.String)>checkFirmwareUpdate</a>, but uses a custom Firmware Management API (FMA) for this call only.</p></div>
+
+                                        <dl>
+
+                                        
+                                            <dt><span class="paramLabel">Parameters:</span></dt>
+                                            
+                                            
+                                            <dd><code>identifier</code> - Polar device ID or Bluetooth address</dd>
+                                            
+                                            
+                                            
+                                            <dd><code>fmaBaseUrl</code> - HTTPS FMA base URL</dd>
+                                            
+                                            
+                                        
+
+                                        
+
+                                        
+
+                                        </dl>
+                                    </li>
+                                </ul>
+                                
                                 <a id="updateFirmware(java.lang.String)">
                                     <!--   -->
                                 </a>
@@ -383,7 +433,7 @@ public interface <span class="typeNameLabel"><a href=PolarFirmwareUpdateApi.html
                                     <!--   -->
                                 </a>
                                 <ul class=
-                                              "blockListLast"
+                                              "blockList"
                                           >
                                     <li class="blockList">
                                         <h4>updateFirmware</h4>
@@ -408,6 +458,40 @@ public interface <span class="typeNameLabel"><a href=PolarFirmwareUpdateApi.html
                                         
                                             <dt><span class="returnLabel">Returns:</span></dt>
                                             <dd><p>Flow emitting status of firmware update</p></dd>
+                                        
+
+                                        
+
+                                        </dl>
+                                    </li>
+                                </ul>
+                                
+                                <a id="updateFirmwareWithFma(java.lang.String,java.lang.String)">
+                                    <!--   -->
+                                </a>
+                                <ul class=
+                                              "blockListLast"
+                                          >
+                                    <li class="blockList">
+                                        <h4>updateFirmwareWithFma</h4>
+                                        <pre class="methodSignature"> abstract Flow&lt;<a href=model/FirmwareUpdateStatus.html>FirmwareUpdateStatus</a>&gt; <a href=PolarFirmwareUpdateApi.html#updateFirmwareWithFma(java.lang.String,java.lang.String)>updateFirmwareWithFma</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier, <a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> fmaBaseUrl)</pre>
+                                        <div class="block"><p>Like <a href=PolarFirmwareUpdateApi.html#updateFirmware(java.lang.String)>updateFirmware</a>, but discovers the firmware package through a custom FMA for this call only.</p></div>
+
+                                        <dl>
+
+                                        
+                                            <dt><span class="paramLabel">Parameters:</span></dt>
+                                            
+                                            
+                                            <dd><code>identifier</code> - Polar device ID or Bluetooth address</dd>
+                                            
+                                            
+                                            
+                                            <dd><code>fmaBaseUrl</code> - HTTPS FMA base URL</dd>
+                                            
+                                            
+                                        
+
                                         
 
                                         

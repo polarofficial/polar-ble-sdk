@@ -199,6 +199,35 @@ internal class BlePfcClientTest {
     // --- sendControlPointCommand ---
 
     @Test
+    fun `configure security mode writes the Open and Secure packets and parses success`() = runTest {
+        val command = BlePfcClient.PfcMessage.PFC_CONFIGURE_SECURITY_MODE
+        val packets = mutableListOf<ByteArray>()
+        blePfcClient.descriptorWritten(BlePfcClient.PFC_CP, true, BleGattBase.ATT_SUCCESS)
+        every { mockGattTxInterface.transmitMessages(BlePfcClient.PFC_SERVICE, BlePfcClient.PFC_CP, any(), true) } answers {
+            packets.add(arg<List<ByteArray>>(2).single())
+            blePfcClient.processServiceData(
+                BlePfcClient.PFC_CP,
+                byteArrayOf(0xF0.toByte(), 0x10, 0x01),
+                BleGattBase.ATT_SUCCESS,
+                true
+            )
+        }
+
+        for (mode in listOf(0, 1)) {
+            val response = blePfcClient.sendControlPointCommand(command, mode)
+
+            Assert.assertEquals(BlePfcClient.RESPONSE_CODE, response.responseCode)
+            Assert.assertEquals(command, response.opCode)
+            Assert.assertEquals(BlePfcClient.SUCCESS, response.status)
+            Assert.assertNull(response.payload)
+        }
+
+        Assert.assertEquals(2, packets.size)
+        Assert.assertArrayEquals(byteArrayOf(0x10, 0x00), packets[0])
+        Assert.assertArrayEquals(byteArrayOf(0x10, 0x01), packets[1])
+    }
+
+    @Test
     fun `sendControlPointCommand with REQUEST command and null params sends BLE command and returns device response`() = runTest {
         // Arrange: enable CP notifications and mock transmitMessages.
         // Without the fix, sendControlPointCommand would return early with an empty PfcResponse() when params is null,

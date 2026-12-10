@@ -4,29 +4,53 @@ import Foundation
 
 class FirmwareUpdateApi {
 
-    enum Failure: Error {
+    enum Failure: LocalizedError {
         case responseParseError
         case requestFailed
-        var localizedDescription: String {
+        case invalidBaseURL
+        case httpError(statusCode: Int)
+
+        var errorDescription: String? {
             switch self {
             case .responseParseError: return "Failed to parse firmware update response"
             case .requestFailed:      return "Firmware update request failed"
+            case .invalidBaseURL:     return "Firmware Update API base URL must be HTTPS without credentials, a query, or a fragment"
+            case .httpError(let statusCode): return "Firmware update request failed (HTTP \(statusCode))"
             }
         }
     }
 
-    let baseURL = "https://firmware-management.polar.com"
+    private static let productionBaseURL = URL(string: "https://firmware-management.polar.com/")!
+    let baseURL: URL
     private let session: URLSession
+
+    static func validatedBaseURL(_ value: String) throws -> URL {
+        guard var components = URLComponents(string: value),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              host.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              components.port.map({ (1...65535).contains($0) }) ?? true else {
+            throw Failure.invalidBaseURL
+        }
+        components.scheme = "https"
+        components.host = host.lowercased()
+        if components.port == 443 { components.port = nil }
+        if !components.percentEncodedPath.hasSuffix("/") { components.percentEncodedPath += "/" }
+        guard let url = components.url else { throw Failure.invalidBaseURL }
+        return url
+    }
 
     /// - Parameter session: the `URLSession` used to perform network requests. Defaults to
     ///   `URLSession.shared`; tests can inject a session backed by a stub `URLProtocol`.
-    init(session: URLSession = .shared) {
+    init(baseURL: URL? = nil, session: URLSession = .shared) {
+        self.baseURL = baseURL ?? Self.productionBaseURL
         self.session = session
     }
 
     func checkFirmwareUpdate(firmwareUpdateRequest: FirmwareUpdateRequest, completion: @escaping (Result<FirmwareUpdateResponse, Error>) -> Void) {
-        let url = "\(baseURL)/api/v1/firmware-update/check"
-        var taskRequest = URLRequest(url: URL(string: url)!)
+        var taskRequest = URLRequest(url: baseURL.appendingPathComponent("api/v1/firmware-update/check"))
         taskRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         taskRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         taskRequest.httpMethod = "POST"
@@ -40,35 +64,26 @@ class FirmwareUpdateApi {
                 BleLogger.trace("Request Headers: \(request.allHTTPHeaderFields ?? [:])")
                 BleLogger.trace("Request Body: \(String(describing: firmwareUpdateRequest))")
 
-                if let data = data {
-                    BleLogger.trace("Response Data: \(String(data: data, encoding: .utf8) ?? "N/A")")
-                    if let statusCode = (response as? HTTPURLResponse)?.statusCode {
-                        switch statusCode {
-                        case 200:
-                            if let deviceResponse = try? JSONDecoder().decode(FirmwareUpdateDeviceResponse.self, from: data) {
-                                let mandatory = deviceResponse.hardwareVersions?.filter { $0.hardwareCode == firmwareUpdateRequest.hardwareCode }.first?.mandatory
-                                var fwResponse = FirmwareUpdateResponse(version: deviceResponse.version, fileUrl: deviceResponse.fileUrl, mandatory: mandatory)
-                                fwResponse.statusCode = statusCode
-                                completion(.success(fwResponse))
-                            } else {
-                                completion(.failure(Failure.responseParseError))
-                            }
-                        case 204:
-                            var fwResponse = FirmwareUpdateResponse(version: nil, fileUrl: nil, mandatory: nil)
-                            fwResponse.statusCode = statusCode
-                            completion(.success(fwResponse))
-                            return
-                        case 400..<500:
-                            BleLogger.error("Client error: (\(statusCode))")
-                            return
-                        case 500..<600:
-                            BleLogger.error("Server error: (\(statusCode))")
-                        default:
-                            BleLogger.error("Response status code: (\(statusCode))")
-                        }
-                    } else {
-                        completion(.failure(Failure.requestFailed))
+                guard error == nil, let statusCode = (response as? HTTPURLResponse)?.statusCode else {
+                    completion(.failure(error ?? Failure.requestFailed))
+                    return
+                }
+                BleLogger.trace("Response Data: \(data.flatMap { String(data: $0, encoding: .utf8) } ?? "N/A")")
+                switch statusCode {
+                case 200:
+                    guard let data = data,
+                          let deviceResponse = try? JSONDecoder().decode(FirmwareUpdateDeviceResponse.self, from: data) else {
+                        completion(.failure(Failure.responseParseError))
+                        return
                     }
+                    let mandatory = deviceResponse.hardwareVersions?.first { $0.hardwareCode == firmwareUpdateRequest.hardwareCode }?.mandatory
+                    let fwResponse = FirmwareUpdateResponse(version: deviceResponse.version, fileUrl: deviceResponse.fileUrl, statusCode: statusCode, mandatory: mandatory)
+                    completion(.success(fwResponse))
+                case 204:
+                    completion(.success(FirmwareUpdateResponse(version: nil, fileUrl: nil, statusCode: statusCode, mandatory: nil)))
+                default:
+                    BleLogger.error("Firmware update check failed with HTTP status \(statusCode)")
+                    completion(.failure(Failure.httpError(statusCode: statusCode)))
                 }
             }
         }.resume()
@@ -94,9 +109,15 @@ class FirmwareUpdateApi {
     }
 
     /// Download firmware update package from the given URL.
-    func getFirmwareUpdatePackage(url: String) async throws -> Data? {
+    func getFirmwareUpdatePackage(url: String, resolveAgainstBaseURL: Bool = false) async throws -> Data? {
+        guard let packageURL = URL(string: url, relativeTo: resolveAgainstBaseURL ? baseURL : nil)?.absoluteURL,
+              packageURL.scheme != nil else { throw Failure.requestFailed }
+        if packageURL.isFileURL {
+            guard !resolveAgainstBaseURL else { throw Failure.requestFailed }
+            return try Data(contentsOf: packageURL)
+        }
         return try await withCheckedThrowingContinuation { continuation in
-            session.dataTask(with: URLRequest(url: URL(string: url)!)) { (data, _, error) in
+            session.dataTask(with: URLRequest(url: packageURL)) { (data, _, error) in
                 if let error = error {
                     continuation.resume(throwing: error)
                 } else {

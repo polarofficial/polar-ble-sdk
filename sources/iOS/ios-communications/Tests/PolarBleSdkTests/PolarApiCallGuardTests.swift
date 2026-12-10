@@ -24,6 +24,11 @@ final class PolarApiCallGuardTests: XCTestCase {
         func waitUntilReleased() async throws {
             while !isReleased() { try await Task.sleep(nanoseconds: 5_000_000) }
         }
+
+        // The sleep runs in a detached task, so a cancel of the caller does not end the wait.
+        func waitUntilReleasedIgnoringCancel() async {
+            while !isReleased() { try? await Task.detached { try await Task.sleep(nanoseconds: 5_000_000) }.value }
+        }
     }
 
     private func assertConcurrentApiCall(_ error: Error, containing fragments: [String], file: StaticString = #filePath, line: UInt = #line) {
@@ -175,7 +180,7 @@ final class PolarApiCallGuardTests: XCTestCase {
         let gate = Gate()
 
         let stream = AsyncThrowingStream<Int, Error> { continuation in
-            guardUnderTest.streamTask("observe", "device-1", continuation) {
+            guardUnderTest.streamTask("observe", "device-1", continuation) { continuation in
                 continuation.yield(1)
                 gate.markStarted()
                 try? await gate.waitUntilReleased()
@@ -212,7 +217,7 @@ final class PolarApiCallGuardTests: XCTestCase {
 
         let bodyRan = Gate()
         let stream = AsyncThrowingStream<Int, Error> { continuation in
-            guardUnderTest.streamTask("observe", "device-1", continuation) {
+            guardUnderTest.streamTask("observe", "device-1", continuation) { continuation in
                 bodyRan.markStarted()
                 continuation.finish()
             }
@@ -232,7 +237,7 @@ final class PolarApiCallGuardTests: XCTestCase {
         let gate = Gate()
 
         let stream = AsyncThrowingStream<Int, Error> { continuation in
-            guardUnderTest.streamTask("observe", "device-1", continuation) {
+            guardUnderTest.streamTask("observe", "device-1", continuation) { continuation in
                 gate.markStarted()
                 while !Task.isCancelled { try? await Task.sleep(nanoseconds: 5_000_000) }
                 continuation.finish()
@@ -254,9 +259,9 @@ final class PolarApiCallGuardTests: XCTestCase {
         let bodyMayExit = Gate()
 
         let stream = AsyncThrowingStream<Int, Error> { continuation in
-            guardUnderTest.streamTask("observe", "device-1", continuation) {
+            guardUnderTest.streamTask("observe", "device-1", continuation) { continuation in
                 started.markStarted()
-                try? await bodyMayExit.waitUntilReleased()
+                await bodyMayExit.waitUntilReleasedIgnoringCancel()
             }
         }
 
@@ -280,7 +285,7 @@ final class PolarApiCallGuardTests: XCTestCase {
     func testStreamTask_lockIsFreeWhenConsumerSeesStreamEnd() async throws {
         let guardUnderTest = PolarApiCallGuard()
         let stream = AsyncThrowingStream<Int, Error> { continuation in
-            guardUnderTest.streamTask("observe", "device-1", continuation) {
+            guardUnderTest.streamTask("observe", "device-1", continuation) { continuation in
                 continuation.yield(1)
                 continuation.finish()
             }
@@ -297,7 +302,7 @@ final class PolarApiCallGuardTests: XCTestCase {
         let started = Gate()
         let stop = Gate()
         let stream = AsyncThrowingStream<Int, Error> { continuation in
-            guardUnderTest.streamTask("observe", "device-1", continuation) {
+            guardUnderTest.streamTask("observe", "device-1", continuation) { continuation in
                 started.markStarted()
                 try? await stop.waitUntilReleased()
             }

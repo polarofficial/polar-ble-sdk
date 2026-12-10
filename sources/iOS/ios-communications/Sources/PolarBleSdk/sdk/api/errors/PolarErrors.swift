@@ -18,7 +18,20 @@ public enum PolarErrors: Error {
     
     /// Requested operation is not supported
     case operationNotSupported
-    
+
+    /// The device did not confirm the security mode write. `statusCode` is the raw device status,
+    /// or `nil` if the response header does not match the command.
+    case securityModeWriteFailed(reason: SecurityModeWriteFailure, statusCode: UInt8?)
+
+    public enum SecurityModeWriteFailure: Equatable, Sendable {
+        case unexpectedResponseCode
+        case unexpectedOpcode
+        case invalidParameter
+        case operationFailed
+        case notAllowed
+        case unknownStatus
+    }
+
     /// Google protocol buffers encode failed
     case messageEncodeFailed
     

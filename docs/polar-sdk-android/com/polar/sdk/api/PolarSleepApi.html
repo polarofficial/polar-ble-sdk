@@ -293,6 +293,14 @@ public interface <span class="typeNameLabel"><a href=PolarSleepApi.html>PolarSle
                                             <td class="colLast">Get sleep stages and duration for a given period.</td>
                                         </tr>
                                         
+                                        <tr id="i6" class="altColor">
+                                            <td class="colFirst"><code>abstract <a href=https://developer.android.com/reference/kotlin/java/util/List.html>List</a>&lt;<a href=model/sleep/PolarSleepFetchResult.html>PolarSleepFetchResult</a>&gt;</code>
+                                            </td>
+                                            <th class="colSecond" scope="row"><code><a href=PolarSleepApi.html#getSleepResults(java.lang.String,java.time.LocalDate,java.time.LocalDate)>getSleepResults</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier, <a href=https://developer.android.com/reference/kotlin/java/time/LocalDate.html>LocalDate</a> fromDate, <a href=https://developer.android.com/reference/kotlin/java/time/LocalDate.html>LocalDate</a> toDate) </code>
+                                            </th>
+                                            <td class="colLast">Fetch sleep results for each date in an inclusive range.</td>
+                                        </tr>
+                                        
                                         </tbody>
                                     </table>
                                 </div>
@@ -511,12 +519,12 @@ public interface <span class="typeNameLabel"><a href=PolarSleepApi.html>PolarSle
                                     <!--   -->
                                 </a>
                                 <ul class=
-                                              "blockListLast"
+                                              "blockList"
                                           >
                                     <li class="blockList">
                                         <h4>getSleep</h4>
                                         <pre class="methodSignature"> abstract <a href=https://developer.android.com/reference/kotlin/java/util/List.html>List</a>&lt;<a href=model/sleep/PolarSleepData.html>PolarSleepData</a>&gt; <a href=PolarSleepApi.html#getSleep(java.lang.String,java.time.LocalDate,java.time.LocalDate)>getSleep</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier, <a href=https://developer.android.com/reference/kotlin/java/time/LocalDate.html>LocalDate</a> fromDate, <a href=https://developer.android.com/reference/kotlin/java/time/LocalDate.html>LocalDate</a> toDate)</pre>
-                                        <div class="block"><p>Get sleep stages and duration for a given period. Requires feature <a href=PolarBleApi.PolarBleSdkFeature.html#FEATURE_POLAR_SLEEP_DATA>PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_SLEEP_DATA</a></p></div>
+                                        <div class="block"><p>Get sleep stages and duration for a given period. Requires feature <a href=PolarBleApi.PolarBleSdkFeature.html#FEATURE_POLAR_SLEEP_DATA>PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_SLEEP_DATA</a> Dates with no result or a read failure are omitted. Use <a href=PolarSleepApi.html#getSleepResults(java.lang.String,java.time.LocalDate,java.time.LocalDate)>getSleepResults</a> to distinguish them.</p></div>
 
                                         <dl>
 
@@ -540,6 +548,47 @@ public interface <span class="typeNameLabel"><a href=PolarSleepApi.html>PolarSle
                                         
                                             <dt><span class="returnLabel">Returns:</span></dt>
                                             <dd><p>list of <a href=model/sleep/PolarSleepData.html>PolarSleepData</a> representing the sleep data for the specified period.</p></dd>
+                                        
+
+                                        
+
+                                        </dl>
+                                    </li>
+                                </ul>
+                                
+                                <a id="getSleepResults(java.lang.String,java.time.LocalDate,java.time.LocalDate)">
+                                    <!--   -->
+                                </a>
+                                <ul class=
+                                              "blockListLast"
+                                          >
+                                    <li class="blockList">
+                                        <h4>getSleepResults</h4>
+                                        <pre class="methodSignature"> abstract <a href=https://developer.android.com/reference/kotlin/java/util/List.html>List</a>&lt;<a href=model/sleep/PolarSleepFetchResult.html>PolarSleepFetchResult</a>&gt; <a href=PolarSleepApi.html#getSleepResults(java.lang.String,java.time.LocalDate,java.time.LocalDate)>getSleepResults</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/String.html>String</a> identifier, <a href=https://developer.android.com/reference/kotlin/java/time/LocalDate.html>LocalDate</a> fromDate, <a href=https://developer.android.com/reference/kotlin/java/time/LocalDate.html>LocalDate</a> toDate)</pre>
+                                        <div class="block"><p>Fetch sleep results for each date in an inclusive range. Requires feature <a href=PolarBleApi.PolarBleSdkFeature.html#FEATURE_POLAR_SLEEP_DATA>PolarBleApi.PolarBleSdkFeature.FEATURE_POLAR_SLEEP_DATA</a>.</p><p>The device stores the previous night's result under the date the sleep window ends. <a href=model/sleep/PolarSleepFetchResult.NotFound.html>PolarSleepFetchResult.NotFound</a> confirms absence only at the time of the request. For Sleep Plus Stages, check after 18:00 in the device's local time on the requested date before treating a missing result as unavailable for that sleep window. Absence does not reveal why a result is missing, for example whether it was never generated or was deleted.</p></div>
+
+                                        <dl>
+
+                                        
+                                            <dt><span class="paramLabel">Parameters:</span></dt>
+                                            
+                                            
+                                            <dd><code>identifier</code> - The Polar device ID or BT address.</dd>
+                                            
+                                            
+                                            
+                                            <dd><code>fromDate</code> - The first device date to query.</dd>
+                                            
+                                            
+                                            
+                                            <dd><code>toDate</code> - The last device date to query.</dd>
+                                            
+                                            
+                                        
+
+                                        
+                                            <dt><span class="returnLabel">Returns:</span></dt>
+                                            <dd><p>One outcome per requested date, in ascending order, or an empty list for a reversed range.</p></dd>
                                         
 
                                         

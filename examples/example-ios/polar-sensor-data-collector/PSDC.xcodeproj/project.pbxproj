@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		01EBA80B57DC7DDB9DF34FFC /* DeviceAlarmsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F1E163595F39FE2F86DC719 /* DeviceAlarmsView.swift */; };
+		14121DE10BAF915772C1549D /* DeviceAlarmsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F0EFA1FDA74CC97528F8A5D /* DeviceAlarmsViewModel.swift */; };
 		02A9D63998C3924F57B7253E /* MockPolarBleApiTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDA333ACFFAA761F4A85C42A /* MockPolarBleApiTests.swift */; };
 		02BAD6B811CF9CEBEB21AD26 /* ViewSmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B339F1F5252DFF35DF9828DA /* ViewSmokeTests.swift */; };
 		1D7F11D583DF30164CA3AAFB /* ExerciseUIStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C1438E7BAD5308559C38EA0 /* ExerciseUIStateTests.swift */; };
@@ -15,6 +17,7 @@
 		2FC5F9614355B1D1A7C8A2EF /* SdkManagerActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00155A065DCF15E95C6F6217 /* SdkManagerActivityTests.swift */; };
 		4BA3432D7C2FED0BE9A45948 /* HelperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86D43E1461A814BED9829BB5 /* HelperTests.swift */; };
 		4C79E64765B6F6713B718F5A /* MockPolarBleApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F401807197A05DFB976CEA2 /* MockPolarBleApi.swift */; };
+		A1A8D436A072503364542AFA /* DeviceAlarmsViewModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CC1302E04AF6EEB2A936FBF /* DeviceAlarmsViewModelTests.swift */; };
 		4DFEB04E2B3DF0AFEE3AF339 /* StreamValueFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 092F76D11F83A633663BC354 /* StreamValueFormatter.swift */; };
 		533992079D71992494E321BB /* ViewStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48BB49F0668401352F5091BF /* ViewStateTests.swift */; };
 		5B04AD4950318BA2AED86E50 /* OfflineTriggerLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86159C04B5DD3DE0646B93F6 /* OfflineTriggerLogicTests.swift */; };
@@ -151,6 +154,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0F1E163595F39FE2F86DC719 /* DeviceAlarmsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAlarmsView.swift; sourceTree = "<group>"; };
+		1F0EFA1FDA74CC97528F8A5D /* DeviceAlarmsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAlarmsViewModel.swift; sourceTree = "<group>"; };
 		00155A065DCF15E95C6F6217 /* SdkManagerActivityTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SdkManagerActivityTests.swift; sourceTree = "<group>"; };
 		038F06D00845487C884F9756 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 		092F76D11F83A633663BC354 /* StreamValueFormatter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StreamValueFormatter.swift; sourceTree = "<group>"; };
@@ -163,6 +168,7 @@
 		2F401807197A05DFB976CEA2 /* MockPolarBleApi.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MockPolarBleApi.swift; sourceTree = "<group>"; };
 		32A20014C60069E0C565898A /* SdkManagerDeviceControlTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SdkManagerDeviceControlTests.swift; sourceTree = "<group>"; };
 		4042FD053562F990BA977418 /* OnlineStreamLogicTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OnlineStreamLogicTests.swift; sourceTree = "<group>"; };
+		4CC1302E04AF6EEB2A936FBF /* DeviceAlarmsViewModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceAlarmsViewModelTests.swift; sourceTree = "<group>"; };
 		46D92E8867E96FF18EC37C7B /* StreamValueFormatterTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StreamValueFormatterTests.swift; sourceTree = "<group>"; };
 		479774ABE22B4D6B4D98A64B /* SdkManagerConnectionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SdkManagerConnectionTests.swift; sourceTree = "<group>"; };
 		48BB49F0668401352F5091BF /* ViewStateTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ViewStateTests.swift; sourceTree = "<group>"; };
@@ -298,6 +304,7 @@
 		4ECF3F37F4C240FC3A51713E /* PSDCTests */ = {
 			isa = PBXGroup;
 			children = (
+				4CC1302E04AF6EEB2A936FBF /* DeviceAlarmsViewModelTests.swift */,
 				26FBE68655D72C9289FAC311 /* DeviceApiCallSerializerTests.swift */,
 				D57E69531A00000200000002 /* PolarBleSdkManagerTests.swift */,
 				27BB8F8DA48EC8B60D43835F /* ModelTests.swift */,
@@ -457,6 +464,7 @@
 		AA74C2242BDA3A2C005E0908 /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				1F0EFA1FDA74CC97528F8A5D /* DeviceAlarmsViewModel.swift */,
 				AA65F27D2FC42F89008C09FA /* FeatureSupported.swift */,
 				8443CFAD2DD47948002AFBB9 /* UserDeviceSettingsFeature.swift */,
 				95EA2BA12D40E7A800657DE5 /* SleepRecordingFeature.swift */,
@@ -543,6 +551,7 @@
 		AA74C24A2BDA3DCC005E0908 /* DeviceSettings */ = {
 			isa = PBXGroup;
 			children = (
+				0F1E163595F39FE2F86DC719 /* DeviceAlarmsView.swift */,
 				849051F72F9F6D2B0082195B /* WatchFaceView.swift */,
 				AAC9FC9F2DCCAEAB00CFA655 /* UserDeviceSettingsView.swift */,
 				AA74C24B2BDA3DE6005E0908 /* DevicesettingsView.swift */,
@@ -740,6 +749,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				01EBA80B57DC7DDB9DF34FFC /* DeviceAlarmsView.swift in Sources */,
+				14121DE10BAF915772C1549D /* DeviceAlarmsViewModel.swift in Sources */,
 				AA74C2632BDA4FBA005E0908 /* LoggingSettingsView.swift in Sources */,
 				AAA0FE032BEA354A005368A7 /* EcgRecordingFeature.swift in Sources */,
 				AA74C25C2BDA3F3E005E0908 /* UiHelper.swift in Sources */,
@@ -834,6 +845,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1A8D436A072503364542AFA /* DeviceAlarmsViewModelTests.swift in Sources */,
 				8FFE85E750FC7AEA9D51C6E2 /* DeviceApiCallSerializerTests.swift in Sources */,
 				D57E69531A00000200000001 /* PolarBleSdkManagerTests.swift in Sources */,
 				5CFD257F8794FF4EFC56153B /* DeviceApiCallSerializer.swift in Sources */,
@@ -1155,7 +1167,7 @@
 			repositoryURL = "https://github.com/polarofficial/polar-ble-sdk.git";
 			requirement = {
 				kind = exactVersion;
-				version = 9.0.0;
+				version = 9.1.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
