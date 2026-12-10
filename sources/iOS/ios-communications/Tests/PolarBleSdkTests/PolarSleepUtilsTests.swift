@@ -127,12 +127,16 @@ class PolarSleepUtilsTests: XCTestCase {
         XCTAssertEqual(skinTemp.deviationFromBaseLine, mockSkinTemp.deviationFromBaseLine)
     }
 
-    func testReadSleepData_FileNotFound_ReturnsEmptyPlaceholder() async throws {
+    func testReadSleepData_FileNotFound_ThrowsDeviceError() async throws {
         mockClient.requestReturnValues.append(
             .failure(BlePsFtpException.responseError(errorCode: Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue))
         )
-        let result = try await PolarSleepUtils.readSleepData(client: mockClient, date: Date())
-        XCTAssertNil(result.sleepStartTime, "Expected empty placeholder for missing sleep file")
+        do {
+            _ = try await PolarSleepUtils.readSleepData(client: mockClient, date: Date())
+            XCTFail("Expected the missing-file error")
+        } catch BlePsFtpException.responseError(let code) {
+            XCTAssertEqual(code, Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue)
+        }
     }
 
     func testReadSleepData_ParseError_Throws() async throws {
@@ -166,16 +170,13 @@ class PolarSleepUtilsTests: XCTestCase {
         XCTAssertNotNil(result.sleepStartTime, "Expected sleep start time to still be present")
     }
 
-    func testReadSleepFromDayDirectory_SkinTempParseError_Throws() async throws {
+    func testReadSleepFromDayDirectory_SkinTempParseError_ReturnsSleepResultWithoutTemperature() async throws {
         mockClient.requestReturnValues.append(.success(try Self.minimalValidSleepProtoData()))
         mockClient.requestReturnValues.append(.success(Data([0xFF, 0xFE, 0xFD])))
-        do {
-            // maxAttempts: 1 — this test is about the skin-temperature parse failure itself,
-            // not the retry behavior (covered separately below).
-            _ = try await PolarSleepUtils.readSleepFromDayDirectory(client: mockClient, date: Date(), maxAttempts: 1)
-            XCTFail("Expected readSleepFromDayDirectory to throw on a skin-temperature parse error")
-        } catch {
-        }
+        let result = try await PolarSleepUtils.readSleepFromDayDirectory(client: mockClient, date: Date())
+        XCTAssertNotNil(result.sleepStartTime)
+        XCTAssertNil(result.sleepSkinTemperatureResult)
+        XCTAssertEqual(mockClient.requestCalls.count, 2)
     }
 
     // MARK: - readSleepFromDayDirectory retry behavior
@@ -195,7 +196,7 @@ class PolarSleepUtilsTests: XCTestCase {
             client: mockClient,
             date: Date(),
             maxAttempts: 3,
-            baseRetryDelayMs: 1
+            sleepForRetry: { _ in }
         )
 
         XCTAssertNotNil(result.sleepStartTime, "Expected the retried attempt to succeed")
@@ -217,7 +218,7 @@ class PolarSleepUtilsTests: XCTestCase {
                 client: mockClient,
                 date: Date(),
                 maxAttempts: 3,
-                baseRetryDelayMs: 1
+                sleepForRetry: { _ in }
             )
             XCTFail("Expected readSleepFromDayDirectory to throw after exhausting all attempts")
         } catch BlePsFtpException.responseError(let code) {
@@ -234,15 +235,15 @@ class PolarSleepUtilsTests: XCTestCase {
             .failure(BlePsFtpException.responseError(errorCode: Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue))
         )
 
-        let result = try await PolarSleepUtils.readSleepFromDayDirectory(
-            client: mockClient,
-            date: Date(),
-            maxAttempts: 3,
-            baseRetryDelayMs: 1
-        )
-
-        XCTAssertNil(result.sleepStartTime)
-        XCTAssertEqual(mockClient.requestCalls.count, 2, "Expected a single attempt (sleep GET + skin-temp GET), no retries, for a legitimate 'no data' date")
+        do {
+            _ = try await PolarSleepUtils.readSleepFromDayDirectory(client: mockClient, date: Date(), sleepForRetry: { _ in
+                XCTFail("A missing file should not trigger a retry delay")
+            })
+            XCTFail("Expected the missing-file error")
+        } catch BlePsFtpException.responseError(let code) {
+            XCTAssertEqual(code, Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue)
+        }
+        XCTAssertEqual(mockClient.requestCalls.count, 1, "A missing sleep result needs no retry or skin-temperature GET")
     }
 
     // GIVEN every attempt fails for a real reason
@@ -256,21 +257,21 @@ class PolarSleepUtilsTests: XCTestCase {
         mockClient.requestReturnValues.append(.failure(BlePsFtpException.responseError(errorCode: 500)))
         mockClient.requestReturnValues.append(.failure(BlePsFtpException.responseError(errorCode: 500)))
 
-        let start = Date()
+        var retryDelays: [UInt64] = []
         do {
             _ = try await PolarSleepUtils.readSleepFromDayDirectory(
                 client: mockClient,
-                date: Date(),
+                date: Date(timeIntervalSince1970: 1_783_000_000),
                 maxAttempts: 4,
-                baseRetryDelayMs: 20
+                baseRetryDelayMs: 20,
+                sleepForRetry: { retryDelays.append($0) }
             )
             XCTFail("Expected readSleepFromDayDirectory to throw after exhausting all attempts")
-        } catch {
+        } catch BlePsFtpException.responseError(let code) {
+            XCTAssertEqual(code, 500)
         }
-        let elapsedMs = Date().timeIntervalSince(start) * 1000
 
-        // Delays before attempts 2, 3, 4: 20ms, 40ms, 80ms = 140ms minimum.
-        XCTAssertGreaterThanOrEqual(elapsedMs, 140, "Expected the delay between attempts to double (exponential backoff)")
+        XCTAssertEqual(retryDelays, [20_000_000, 40_000_000, 80_000_000])
         XCTAssertEqual(mockClient.requestCalls.count, 4)
     }
 

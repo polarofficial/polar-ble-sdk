@@ -8,6 +8,8 @@ import com.polar.polarsensordatacollector.repository.PolarDeviceRepository
 import com.polar.polarsensordatacollector.repository.ResultOfRequest
 import com.polar.polarsensordatacollector.ui.utils.FileUtils
 import com.polar.sdk.api.PolarBleApi.PolarActivityDataType
+import com.polar.sdk.api.model.sleep.PolarSleepAnalysisResult
+import com.polar.sdk.api.model.sleep.PolarSleepFetchResult
 import com.polar.sdk.impl.utils.CaloriesType
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -76,7 +78,7 @@ class ActivityRecordingDataViewModelTest {
 
     private fun stub(type: PolarActivityDataType, result: ResultOfRequest<List<Any>>) {
         when (type) {
-            PolarActivityDataType.SLEEP -> coEvery { repository.getSleepData("dev1", from, to) } returns (result as ResultOfRequest<List<com.polar.sdk.api.model.sleep.PolarSleepData>>)
+            PolarActivityDataType.SLEEP -> coEvery { repository.getSleepResults("dev1", from, to) } returns (result as ResultOfRequest<List<PolarSleepFetchResult>>)
             PolarActivityDataType.STEPS -> coEvery { repository.getStepsData("dev1", from, to) } returns (result as ResultOfRequest<List<com.polar.sdk.api.model.activity.PolarStepsData>>)
             PolarActivityDataType.CALORIES -> coEvery { repository.getCaloriesData("dev1", from, to, any()) } returns (result as ResultOfRequest<List<com.polar.sdk.api.model.activity.PolarCaloriesData>>)
             PolarActivityDataType.HR_SAMPLES -> coEvery { repository.get247HrSamplesData("dev1", from, to) } returns (result as ResultOfRequest<List<com.polar.sdk.api.model.activity.Polar247HrSamplesData>>)
@@ -132,6 +134,34 @@ class ActivityRecordingDataViewModelTest {
             assertEquals(type.name, "2024-03-01", data.startDate)
             assertEquals(type.name, path, name.captured)
         }
+    }
+
+    @Test
+    fun `sleep shows per-date outcomes and exports only available results`() {
+        val lastDate = to.plusDays(1)
+        val result = PolarSleepAnalysisResult(null, null, null, 480, null, null, null, null, null, null, "dev1", null, null, null, null, null)
+        coEvery { repository.getSleepResults("dev1", from, lastDate) } returns ResultOfRequest.Success(
+            listOf(
+                PolarSleepFetchResult.Available(from, result),
+                PolarSleepFetchResult.NotFound(to),
+                PolarSleepFetchResult.Failure(lastDate, IllegalStateException("timeout"))
+            )
+        )
+        val content = slot<ByteArray>()
+        every { fileUtils.saveToFile(capture(content), any()) } returns fileUri
+
+        val viewModel = ActivityRecordingDataViewModel(
+            repository, fileUtils, state("SLEEP", mapOf("activityEndDateFragmentArgument" to "20240303"))
+        )
+        await { viewModel.activityDataUiState is ActivityDataUiState.FetchedData }
+
+        val fetched = viewModel.activityDataUiState as ActivityDataUiState.FetchedData
+        assertEquals(listOf("$from: Available", "$to: Not found on device at time of request"), fetched.sleepStatuses.take(2))
+        assertTrue(fetched.sleepStatuses.last().startsWith("$lastDate: Fetch failed:"))
+        val json = content.captured.decodeToString()
+        assertTrue(json.contains("\"sleepGoalMinutes\": 480"))
+        assertFalse(json.contains(to.toString()))
+        assertFalse(json.contains("timeout"))
     }
 
     @Test

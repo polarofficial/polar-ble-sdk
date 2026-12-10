@@ -23,8 +23,104 @@ import com.polar.androidcommunications.common.ble.AtomicSet
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 class GattCallbackTest {
+
+    @Test
+    fun `pending connection callbacks are delivered in order after registration`() {
+        // Arrange
+        val delegate = mockk<GattCallback>(relaxed = true)
+        val callback = PendingGattCallback(delegate)
+        val gatt = mockk<BluetoothGatt>(relaxed = true)
+        val descriptor = mockk<BluetoothGattDescriptor>(relaxed = true)
+
+        // Act
+        callback.onConnectionStateChange(gatt, 0, BluetoothGatt.STATE_CONNECTED)
+        callback.onDescriptorWrite(gatt, descriptor, 0)
+        verify(exactly = 0) { delegate.onConnectionStateChange(any(), any(), any()) }
+        callback.registered()
+
+        // Assert
+        io.mockk.verifyOrder {
+            delegate.onConnectionStateChange(gatt, 0, BluetoothGatt.STATE_CONNECTED)
+            delegate.onDescriptorWrite(gatt, descriptor, 0)
+        }
+    }
+
+    @Test
+    fun `registered connection callback does not delay disconnect behind another callback`() {
+        // Arrange
+        val delegate = mockk<GattCallback>(relaxed = true)
+        val callback = PendingGattCallback(delegate)
+        val gatt = mockk<BluetoothGatt>(relaxed = true)
+        val descriptor = mockk<BluetoothGattDescriptor>(relaxed = true)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        every { delegate.onDescriptorWrite(gatt, descriptor, 0) } answers {
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+        }
+        callback.registered()
+        val writer = thread { callback.onDescriptorWrite(gatt, descriptor, 0) }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+            // Act
+            callback.onConnectionStateChange(gatt, 0, BluetoothGatt.STATE_DISCONNECTED)
+
+            // Assert
+            verify(exactly = 1) {
+                delegate.onConnectionStateChange(gatt, 0, BluetoothGatt.STATE_DISCONNECTED)
+            }
+        } finally {
+            release.countDown()
+            writer.join(5_000)
+        }
+    }
+
+    private fun newDeviceSessionMock(): BDDeviceSessionImpl =
+        mockk<BDDeviceSessionImpl>(relaxed = true).apply {
+            every { invalidateGatt(any()) } returns true
+            every { isGattActive(any()) } returns true
+            every { clearDisconnectReasonIfCurrent(any()) } returns true
+            every { dispatchGattEvent(any(), any()) } answers { secondArg<Runnable>().run() }
+            every { finishServiceDiscovery(any()) } returns true
+            every { handleServicesDiscovered(any()) } returns true
+        }
+
+    @Test
+    fun `onDescriptorWrite ignores callbacks from the previous GATT after reconnect`() {
+        // Arrange
+        val oldGatt = mockk<BluetoothGatt>(relaxed = true)
+        val newGatt = mockk<BluetoothGatt>(relaxed = true)
+        var currentGatt = oldGatt
+        val session = mockk<BDDeviceSessionImpl>(relaxed = true)
+        every { session.gatt } answers { currentGatt }
+        val sessions = BDDeviceList()
+        sessions.sessions.add(session)
+        val descriptor = mockk<BluetoothGattDescriptor>(relaxed = true)
+        val characteristic = mockk<BluetoothGattCharacteristic>(relaxed = true)
+        val service = mockk<BluetoothGattService>(relaxed = true)
+        every { descriptor.characteristic } returns characteristic
+        every { characteristic.service } returns service
+        val callback = GattCallback(newConnectionHandlerMock(), sessions)
+        currentGatt = newGatt
+
+        // Act
+        for (value in listOf(byteArrayOf(1, 0), byteArrayOf(0, 0))) {
+            every { descriptor.value } returns value
+            callback.onDescriptorWrite(oldGatt, descriptor, BluetoothGatt.GATT_SUCCESS)
+            callback.onDescriptorWrite(oldGatt, descriptor, 133)
+            callback.onDescriptorWrite(newGatt, descriptor, BluetoothGatt.GATT_SUCCESS)
+        }
+
+        // Assert
+        verify(exactly = 4) { oldGatt.close() }
+        verify(exactly = 2) { session.handleDescriptorWrite(newGatt, descriptor, BluetoothGatt.GATT_SUCCESS) }
+        verify(exactly = 0) { session.handleDescriptorWrite(any<BluetoothGatt>(), descriptor, 133) }
+        verify(exactly = 0) { newGatt.close() }
+    }
 
     /**
      * GattCallback routes connection events through [ConnectionHandler.dispatchGattCallback], which
@@ -37,11 +133,46 @@ class GattCallbackTest {
         }
 
     @Test
+    fun onConnectionStateChange_whenConnectedWithError_invalidatesGattAndReportsDisconnect() {
+        // Arrange
+        val connectionHandler = newConnectionHandlerMock()
+        val sessions = mockk<BDDeviceList>()
+        val gatt = mockk<BluetoothGatt>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
+        every { sessions.getSession(gatt) } returns deviceSession
+
+        // Act
+        GattCallback(connectionHandler, sessions).onConnectionStateChange(gatt, 133, BluetoothGatt.STATE_CONNECTED)
+
+        // Assert
+        verify(exactly = 1) { deviceSession.invalidateGatt(gatt) }
+        verify(timeout = 2_000, exactly = 1) { connectionHandler.deviceDisconnected(deviceSession) }
+        verify(exactly = 0) { connectionHandler.connectionInitialized(any()) }
+    }
+
+    @Test
+    fun onConnectionStateChange_whenConnectedWithErrorForInvalidatedGatt_ignoresCallback() {
+        // Arrange
+        val connectionHandler = newConnectionHandlerMock()
+        val sessions = mockk<BDDeviceList>()
+        val gatt = mockk<BluetoothGatt>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
+        every { sessions.getSession(gatt) } returns deviceSession
+        every { deviceSession.invalidateGatt(gatt) } returns false
+
+        // Act
+        GattCallback(connectionHandler, sessions).onConnectionStateChange(gatt, 133, BluetoothGatt.STATE_CONNECTED)
+
+        // Assert
+        verify(exactly = 0) { connectionHandler.deviceDisconnected(any()) }
+    }
+
+    @Test
     fun onConnectionStateChange_whenPendingDeviceCommandHasExpectedStatus_classifiesDeviceCommand() {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>(relaxed = true)
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { deviceSession.isExpectedDeviceCommandDisconnectStillValid() } returns true
@@ -59,7 +190,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>(relaxed = true)
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val warnings = mutableListOf<String>()
 
         every { sessions.getSession(gatt) } returns deviceSession
@@ -90,7 +221,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>(relaxed = true)
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { deviceSession.isExpectedDeviceCommandDisconnectStillValid() } returns false
@@ -108,7 +239,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>(relaxed = true)
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { deviceSession.isExpectedDeviceCommandDisconnectStillValid() } returns false
@@ -126,7 +257,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>(relaxed = true)
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { deviceSession.isExpectedDeviceCommandDisconnectStillValid() } returns false
@@ -143,7 +274,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>(relaxed = true)
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { deviceSession.isExpectedDeviceCommandDisconnectStillValid() } returns true
@@ -164,7 +295,7 @@ class GattCallbackTest {
         every { connectionHandler.dispatchGattCallback(any(), any(), any()) } answers { thirdArg<Runnable>().run() }
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { connectionHandler.deviceDisconnected(any()) } just runs
@@ -199,7 +330,7 @@ class GattCallbackTest {
         every { connectionHandler.dispatchGattCallback(any(), any(), any()) } answers { thirdArg<Runnable>().run() }
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val bluetoothDevice = mockk<BluetoothDevice>()
 
         every { sessions.getSession(gatt) } returns deviceSession
@@ -235,7 +366,7 @@ class GattCallbackTest {
         every { connectionHandler.dispatchGattCallback(any(), any(), any()) } answers { thirdArg<Runnable>().run() }
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val bluetoothDevice = mockk<BluetoothDevice>()
 
         every { sessions.getSession(gatt) } returns deviceSession
@@ -269,7 +400,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val service = mockk<BluetoothGattService>()
         val characteristic = mockk<BluetoothGattCharacteristic>()
 
@@ -280,7 +411,7 @@ class GattCallbackTest {
         every { characteristic.uuid } returns characteristicUuid
         every { characteristic.value } returns characteristicValue
         every { gatt.close() } just runs
-        every { deviceSession.handleCharacteristicRead(service, characteristic, characteristicValue, 0) } just runs
+        every { deviceSession.handleCharacteristicRead(gatt, characteristic, characteristicValue, 0) } just runs
 
         val sut = GattCallback(connectionHandler, sessions)
 
@@ -288,7 +419,7 @@ class GattCallbackTest {
         sut.onCharacteristicRead(gatt, characteristic, 0)
 
         // Assert
-        verify(exactly = 1) { deviceSession.handleCharacteristicRead(service, characteristic, characteristicValue, 0) }
+        verify(exactly = 1) { deviceSession.handleCharacteristicRead(gatt, characteristic, characteristicValue, 0) }
         verify(exactly = 0) { gatt.close() }
     }
 
@@ -297,7 +428,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val service = mockk<BluetoothGattService>()
         val characteristic = mockk<BluetoothGattCharacteristic>()
 
@@ -307,7 +438,7 @@ class GattCallbackTest {
         every { characteristic.service } returns service
         every { characteristic.uuid } returns characteristicUuid
         every { gatt.close() } just runs
-        every { deviceSession.handleCharacteristicRead(service, characteristic, characteristicValue, BluetoothGatt.GATT_SUCCESS) } just runs
+        every { deviceSession.handleCharacteristicRead(gatt, characteristic, characteristicValue, BluetoothGatt.GATT_SUCCESS) } just runs
 
         val sut = GattCallback(connectionHandler, sessions)
 
@@ -315,7 +446,7 @@ class GattCallbackTest {
         sut.onCharacteristicRead(gatt, characteristic, characteristicValue, BluetoothGatt.GATT_SUCCESS)
 
         // Assert
-        verify(exactly = 1) { deviceSession.handleCharacteristicRead(service, characteristic, characteristicValue, BluetoothGatt.GATT_SUCCESS) }
+        verify(exactly = 1) { deviceSession.handleCharacteristicRead(gatt, characteristic, characteristicValue, BluetoothGatt.GATT_SUCCESS) }
         verify(exactly = 0) { gatt.close() }
     }
 
@@ -345,7 +476,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val service = mockk<BluetoothGattService>()
         val characteristic = mockk<BluetoothGattCharacteristic>()
 
@@ -354,7 +485,7 @@ class GattCallbackTest {
         every { characteristic.service } returns service
         every { characteristic.uuid } returns characteristicUuid
         every { gatt.close() } just runs
-        every { deviceSession.handleCharacteristicWrite(service, characteristic, BluetoothGatt.GATT_SUCCESS) } just runs
+        every { deviceSession.handleCharacteristicWrite(gatt, characteristic, BluetoothGatt.GATT_SUCCESS) } just runs
 
         val sut = GattCallback(connectionHandler, sessions)
 
@@ -362,7 +493,7 @@ class GattCallbackTest {
         sut.onCharacteristicWrite(gatt, characteristic, BluetoothGatt.GATT_SUCCESS)
 
         // Assert
-        verify(exactly = 1) { deviceSession.handleCharacteristicWrite(service, characteristic, BluetoothGatt.GATT_SUCCESS) }
+        verify(exactly = 1) { deviceSession.handleCharacteristicWrite(gatt, characteristic, BluetoothGatt.GATT_SUCCESS) }
         verify(exactly = 0) { gatt.close() }
     }
 
@@ -371,7 +502,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val service = mockk<BluetoothGattService>()
         val characteristic = mockk<BluetoothGattCharacteristic>()
 
@@ -381,7 +512,7 @@ class GattCallbackTest {
         every { characteristic.service } returns service
         every { characteristic.uuid } returns characteristicUuid
         every { gatt.close() } just runs
-        every { deviceSession.handleCharacteristicWrite(service, characteristic, errorStatus) } just runs
+        every { deviceSession.handleCharacteristicWrite(gatt, characteristic, errorStatus) } just runs
 
         val sut = GattCallback(connectionHandler, sessions)
 
@@ -389,7 +520,7 @@ class GattCallbackTest {
         sut.onCharacteristicWrite(gatt, characteristic, errorStatus)
 
         // Assert
-        verify(exactly = 1) { deviceSession.handleCharacteristicWrite(service, characteristic, errorStatus) }
+        verify(exactly = 1) { deviceSession.handleCharacteristicWrite(gatt, characteristic, errorStatus) }
         verify(exactly = 0) { gatt.close() }
     }
 
@@ -419,11 +550,10 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { deviceSession.serviceDiscovery } returns null
-        every { deviceSession.handleServicesDiscovered() } just runs
         every { connectionHandler.servicesDiscovered(deviceSession) } just runs
 
         val sut = GattCallback(connectionHandler, sessions)
@@ -433,7 +563,7 @@ class GattCallbackTest {
 
         // Assert (waits up to 2 seconds for async callback)
         Thread.sleep(1000) // Give async scheduler time to process
-        verify(exactly = 1) { deviceSession.handleServicesDiscovered() }
+        verify(exactly = 1) { deviceSession.handleServicesDiscovered(gatt) }
         verify(exactly = 1) { connectionHandler.servicesDiscovered(deviceSession) }
     }
 
@@ -442,14 +572,8 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
-        val oldDiscovery = mockk<Job>()
-
+        val deviceSession = newDeviceSessionMock()
         every { sessions.getSession(gatt) } returns deviceSession
-        every { deviceSession.serviceDiscovery } returns oldDiscovery
-        every { oldDiscovery.cancel() } returns Unit
-        every { deviceSession.serviceDiscovery = null } just runs
-        every { deviceSession.handleServicesDiscovered() } just runs
 
         val latch = CountDownLatch(1)
         every { connectionHandler.servicesDiscovered(deviceSession) } answers { latch.countDown() }
@@ -462,9 +586,8 @@ class GattCallbackTest {
         // Assert (servicesDiscovered is called via coroutine delay)
         val invoked = latch.await(2, TimeUnit.SECONDS)
         assertTrue("Expected servicesDiscovered to be called", invoked)
-        verify(exactly = 1) { oldDiscovery.cancel() }
-        verify(exactly = 1) { deviceSession.serviceDiscovery = null }
-        verify(exactly = 1) { deviceSession.handleServicesDiscovered() }
+        verify(exactly = 1) { deviceSession.finishServiceDiscovery(gatt) }
+        verify(exactly = 1) { deviceSession.handleServicesDiscovered(gatt) }
         verify(exactly = 1) { connectionHandler.servicesDiscovered(deviceSession) }
     }
 
@@ -473,7 +596,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { deviceSession.serviceDiscovery } returns null
@@ -514,7 +637,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val service = mockk<BluetoothGattService>()
         val characteristic = mockk<BluetoothGattCharacteristic>()
 
@@ -542,7 +665,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val service = mockk<BluetoothGattService>()
         val characteristic = mockk<BluetoothGattCharacteristic>()
 
@@ -613,7 +736,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val descriptor = mockk<BluetoothGattDescriptor>()
 
         val descriptorValue = byteArrayOf(0x01, 0x00)
@@ -639,7 +762,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
         val descriptor = mockk<BluetoothGattDescriptor>()
 
         val descriptorValue = byteArrayOf(0x01, 0x00)
@@ -707,7 +830,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         val rssiObservers = AtomicSet<Channel<Int>>()
         every { sessions.getSession(gatt) } returns deviceSession
@@ -743,7 +866,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         val rssiObservers = AtomicSet<Channel<Int>>()
         every { sessions.getSession(gatt) } returns deviceSession
@@ -798,7 +921,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
         every { deviceSession.handleMtuChanged(517, BluetoothGatt.GATT_SUCCESS) } just runs
@@ -826,7 +949,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         val errorStatus = 133
         every { sessions.getSession(gatt) } returns deviceSession
@@ -875,7 +998,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
 
@@ -900,7 +1023,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
 
@@ -945,7 +1068,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
 
@@ -970,7 +1093,7 @@ class GattCallbackTest {
         val connectionHandler = newConnectionHandlerMock()
         val sessions = mockk<BDDeviceList>()
         val gatt = mockk<BluetoothGatt>()
-        val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
+        val deviceSession = newDeviceSessionMock()
 
         every { sessions.getSession(gatt) } returns deviceSession
 

@@ -5,6 +5,7 @@ import PolarBleSdk
 
 enum OnlineStreamingState {
     case inProgress
+    case reconnecting
     case success(url: URL?)
     case failed(error: String)
 }

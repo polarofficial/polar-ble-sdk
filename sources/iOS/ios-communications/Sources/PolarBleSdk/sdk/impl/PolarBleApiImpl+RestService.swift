@@ -8,18 +8,18 @@ import CoreBluetooth
 public struct PolarDeviceRestApiServices: Decodable {
     
     /// Maps available REST API service names to corresponding paths
-    let pathsForServices: [String: String]?
+    public let pathsForServices: [String: String]?
     enum CodingKeys: String, CodingKey {
         case pathsForServices = "services"
     }
     
     /// Lists REST API service names
-    var serviceNames: [String] {
+    public var serviceNames: [String] {
         Array((pathsForServices ?? [:]).keys)
     }
     
     /// Lists REST API service paths
-    var servicePaths: [String] {
+    public var servicePaths: [String] {
         Array((pathsForServices ?? [:]).values)
     }
 }
@@ -128,6 +128,45 @@ public protocol PolarRestServiceApi {
     func getRestApiDescription(identifier: String, path: String) async throws -> PolarDeviceRestApiServiceDescription
     func putNotification(identifier: String, notification: String, path: String) async throws
     func receiveRestApiEvents<T: Decodable>(identifier: String) -> AsyncThrowingStream<[T], Error>
+
+    /// Streams the raw JSON data of the device REST API events, without any decoding.
+    ///
+    /// Requires feature `PolarBleSdkFeature.feature_polar_file_transfer`.
+    /// The SDK registers the notification subscriber when it creates the stream.
+    /// This happens before the app sends the subscribe command with `putNotification`.
+    /// Each element is one batch of events. Each `Data` is the JSON that the device sends, unchanged.
+    ///
+    /// - Parameter identifier: Polar device ID or BT address
+    /// If an event is compressed and the SDK cannot decompress it, the stream ends with `PolarErrors.messageDecodeFailed`.
+    ///
+    /// - Returns: stream of event batches. The stream ends with an error if the operation fails.
+    /// A conforming type that does not implement this method uses a default that ends with `PolarErrors.operationNotSupported`.
+    func receiveRestApiEventData(identifier: String) -> AsyncThrowingStream<[Data], Error>
+
+    /// Streams the device REST API events. The SDK gives the JSON text of each event to `mapper`.
+    ///
+    /// Requires feature `PolarBleSdkFeature.feature_polar_file_transfer`.
+    /// The SDK registers the notification subscriber when it creates the stream.
+    /// This happens before the app sends the subscribe command with `putNotification`.
+    /// The text is the JSON that the device sends, unchanged. Use `String` as `T` to keep the text.
+    /// The stream ends with an error if `mapper` throws, or if an event is not valid UTF-8.
+    ///
+    /// - Parameters:
+    ///   - identifier: Polar device ID or BT address
+    ///   - mapper: closure that converts the JSON text of one event to `T`
+    /// - Returns: stream of mapped event batches
+    func receiveRestApiEvents<T>(identifier: String, mapper: @escaping (String) throws -> T) -> AsyncThrowingStream<[T], Error>
+}
+
+/// Default implementations keep existing conformers of `PolarRestServiceApi` source compatible.
+public extension PolarRestServiceApi {
+    func receiveRestApiEventData(identifier: String) -> AsyncThrowingStream<[Data], Error> {
+        return AsyncThrowingStream { $0.finish(throwing: PolarErrors.operationNotSupported) }
+    }
+
+    func receiveRestApiEvents<T>(identifier: String, mapper: @escaping (String) throws -> T) -> AsyncThrowingStream<[T], Error> {
+        return AsyncThrowingStream { $0.finish(throwing: PolarErrors.operationNotSupported) }
+    }
 }
 
 extension PolarBleApiImpl: PolarRestServiceApi {
@@ -210,6 +249,49 @@ extension PolarBleApiImpl: PolarRestServiceApi {
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func receiveRestApiEventData(identifier: String) -> AsyncThrowingStream<[Data], Error> {
+        logApiCall("receiveRestApiEventData", ("identifier", identifier))
+        return rawRestApiEventStream(identifier: identifier)
+    }
+
+    func receiveRestApiEvents<T>(identifier: String, mapper: @escaping (String) throws -> T) -> AsyncThrowingStream<[T], Error> {
+        logApiCall("receiveRestApiEvents", ("identifier", identifier), ("mapper", true))
+        let upstream = rawRestApiEventStream(identifier: identifier)
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await batch in upstream {
+                        let mapped = try batch.map { data -> T in
+                            guard let json = String(data: data, encoding: .utf8) else {
+                                throw PolarErrors.messageDecodeFailed
+                            }
+                            return try mapper(json)
+                        }
+                        continuation.yield(mapped)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Creates the upstream synchronously so the waitNotification() subscriber is registered
+    /// before the caller sends a subscribe command.
+    private func rawRestApiEventStream(identifier: String) -> AsyncThrowingStream<[Data], Error> {
+        do {
+            let session = try self.serviceClientUtils.sessionFtpClientReady(identifier)
+            guard let client = session.fetchGattClient(BlePsFtpClient.PSFTP_SERVICE) as? BlePsFtpClient else {
+                return AsyncThrowingStream { $0.finish(throwing: PolarErrors.serviceNotFound) }
+            }
+            return client.receiveRestApiEventData(identifier: identifier, strictDecompression: true)
+        } catch {
+            return AsyncThrowingStream { $0.finish(throwing: error) }
         }
     }
 }

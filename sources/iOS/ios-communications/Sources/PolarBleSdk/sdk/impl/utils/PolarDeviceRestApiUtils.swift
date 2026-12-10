@@ -5,7 +5,9 @@ import Combine
 
 extension BlePsFtpClient {
 
-    func receiveRestApiEventData(identifier: String) -> AsyncThrowingStream<[Data], Error> {
+    /// - Parameter strictDecompression: if true, the stream ends with an error when an event is not
+    ///   decompressible and is not valid JSON. If false, the original bytes pass through.
+    func receiveRestApiEventData(identifier: String, strictDecompression: Bool = false) -> AsyncThrowingStream<[Data], Error> {
         // Register the notification listener synchronously at creation time so callers can
         // guarantee the subscriber exists before sending a subscribe command.
         let notifications = self.waitNotification()
@@ -19,9 +21,12 @@ extension BlePsFtpClient {
                         if params.hasUncompressed && params.uncompressed {
                             events = params.event
                         } else {
-                            events = params.event.compactMap { data in
+                            events = try params.event.compactMap { data in
                                 guard let uncompressedData = data.inflated() else {
                                     BleLogger.trace_hex("Failed to decompress API event parameters, data: ", data: data)
+                                    if strictDecompression && (try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])) == nil {
+                                        throw PolarErrors.messageDecodeFailed
+                                    }
                                     return data
                                 }
                                 return uncompressedData

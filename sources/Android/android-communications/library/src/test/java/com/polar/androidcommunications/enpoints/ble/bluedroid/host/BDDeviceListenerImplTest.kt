@@ -14,6 +14,8 @@ import com.polar.androidcommunications.api.ble.BleDeviceListener
 import com.polar.androidcommunications.api.ble.exceptions.BleInvalidMtu
 import com.polar.androidcommunications.api.ble.model.BleDeviceSession
 import com.polar.androidcommunications.api.ble.model.gatt.BleGattBase
+import android.os.Build
+import com.polar.androidcommunications.common.ble.AndroidBuildUtils
 import com.polar.androidcommunications.common.ble.AtomicSet
 import com.polar.androidcommunications.common.ble.BleUtils
 import com.polar.androidcommunications.enpoints.ble.bluedroid.host.connection.ConnectionHandler
@@ -23,6 +25,7 @@ import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkConstructor
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.unmockkAll
@@ -39,6 +42,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 
 class BDDeviceListenerImplTest {
 
@@ -143,6 +147,72 @@ class BDDeviceListenerImplTest {
         assertTrue(values.all { it.advertisementContent.getAdvertisementData().isEmpty() })
         assertTrue(values.none { it.isAdvertising(30, TimeUnit.SECONDS) })
         assertTrue(values.all { it.rssi == -100 })
+        job.cancel()
+    }
+
+    @Test
+    fun nearbySearch_onlyEmitsConnectedDevicesAndFreshAdvertisements() = runTest {
+        val systemConnected = mockBluetoothDevice("AA:BB:CC:00:00:01", BluetoothDevice.DEVICE_TYPE_LE)
+        val sdkConnected = mockBluetoothDevice("AA:BB:CC:00:00:02", BluetoothDevice.DEVICE_TYPE_LE)
+        val bonded = mockBluetoothDevice("AA:BB:CC:00:00:03", BluetoothDevice.DEVICE_TYPE_LE)
+        val previouslySeen = mockBluetoothDevice("AA:BB:CC:00:00:04", BluetoothDevice.DEVICE_TYPE_LE)
+        val systemConnecting = mockBluetoothDevice("AA:BB:CC:00:00:05", BluetoothDevice.DEVICE_TYPE_LE)
+        val closed = mockBluetoothDevice("AA:BB:CC:00:00:06", BluetoothDevice.DEVICE_TYPE_LE)
+        val sut = createSut(listOf(systemConnected), setOf(bonded), mockk(relaxed = true))
+        val manager = getPrivateField(sut, "btManager") as BluetoothManager
+        every { manager.getDevicesMatchingConnectionStates(any(), any()) } returns listOf(systemConnected, systemConnecting)
+        setPrivateField(sut, "connectionHandler", mockk<ConnectionHandler>(relaxed = true))
+        val scanner = getPrivateField(sut, "scanCallbackInterface") as BDScanCallback.BDScanCallbackInterface
+        scanner.deviceDiscovered(sdkConnected, -35, byteArrayOf(), BleUtils.EVENT_TYPE.ADV_IND)
+        scanner.deviceDiscovered(previouslySeen, -80, byteArrayOf(), BleUtils.EVENT_TYPE.ADV_IND)
+        scanner.deviceDiscovered(closed, -75, byteArrayOf(), BleUtils.EVENT_TYPE.ADV_IND)
+        val cached = sut.deviceSessions().associateBy { it.address }
+        cached.getValue(sdkConnected.address).sessionState = BleDeviceSession.DeviceSessionState.SESSION_OPEN
+        cached.getValue(previouslySeen.address).sessionState = BleDeviceSession.DeviceSessionState.SESSION_OPEN_PARK
+
+        val results = mutableListOf<Pair<String?, Int>>()
+        val job = launch { sut.searchForNearbyDevices().collect { results.add(it.address to it.rssi) } }
+        testScheduler.runCurrent()
+
+        assertEquals(2, results.size)
+        assertEquals(setOf(systemConnected.address, sdkConnected.address), results.map { it.first }.toSet())
+        assertTrue(sut.deviceSessions().none { it.address == bonded.address || it.address == systemConnecting.address })
+
+        scanner.deviceDiscovered(previouslySeen, -47, byteArrayOf(), BleUtils.EVENT_TYPE.ADV_IND)
+        testScheduler.runCurrent()
+        assertEquals(3, results.size)
+        assertEquals(previouslySeen.address to -47, results.last())
+        job.cancel()
+    }
+
+    @Test
+    fun nearbySearch_startedWithBluetoothOff_waitsBeforeLookingUpConnectedDevices() = runTest {
+        val device = mockBluetoothDevice("AA:BB:CC:00:00:07", BluetoothDevice.DEVICE_TYPE_LE)
+        every { device.name } returns "Polar 360 12345678"
+        val sut = createSut(listOf(device), emptySet(), mockk(relaxed = true))
+        val adapter = getPrivateField(sut, "bluetoothAdapter") as BluetoothAdapter
+        val manager = getPrivateField(sut, "btManager") as BluetoothManager
+        val powerListener = getPrivateField(sut, "blePowerStateListener") as BDPowerListener.BlePowerState
+        setPrivateField(sut, "connectionHandler", mockk<ConnectionHandler>(relaxed = true))
+        every { adapter.isEnabled } returns false
+        powerListener.blePoweredOff()
+
+        val results = mutableListOf<BleDeviceSession>()
+        val job = launch { sut.searchForNearbyDevices().collect { results.add(it) } }
+        testScheduler.runCurrent()
+
+        assertTrue(results.isEmpty())
+        verify(exactly = 0) { manager.getConnectedDevices(BluetoothProfile.GATT) }
+
+        every { adapter.isEnabled } returns true
+        powerListener.blePoweredOn()
+        testScheduler.runCurrent()
+
+        val session = results.single()
+        assertEquals(device.address, session.address)
+        assertEquals("12345678", session.polarDeviceId)
+        assertEquals(BleDeviceSession.DeviceSessionState.SESSION_CLOSED, session.sessionState)
+        assertTrue(session.advertisementContent.getAdvertisementData().isEmpty())
         job.cancel()
     }
 
@@ -753,9 +823,87 @@ class BDDeviceListenerImplTest {
 
         // Act
         connectionInterface.startServiceDiscovery(session)
+        val drained = CountDownLatch(1)
+        session.dispatchGattEvent(gatt) { drained.countDown() }
 
         // Assert – a timeout left running would disconnect the open session 10 s later
+        assertTrue(drained.await(5, TimeUnit.SECONDS))
         assertNull(session.serviceDiscovery)
+        searchJob.cancel()
+    }
+
+    @Test
+    fun `connect requests close the previous GATT before creating a new one`() = runTest {
+        // Arrange
+        mockkObject(AndroidBuildUtils)
+        every { AndroidBuildUtils.getBuildVersion() } returns 26
+        val address = "AA:BB:CC:00:FF:09"
+        val device = mockBluetoothDevice(address, BluetoothDevice.DEVICE_TYPE_LE)
+        val oldGatt = mockk<BluetoothGatt>(relaxed = true)
+        val directGatt = mockk<BluetoothGatt>(relaxed = true)
+        val backgroundGatt = mockk<BluetoothGatt>(relaxed = true)
+        every { device.connectGatt(any(), false, any(), any(), any()) } answers {
+            thirdArg<android.bluetooth.BluetoothGattCallback>()
+                .onConnectionStateChange(directGatt, BluetoothGatt.GATT_SUCCESS, BluetoothGatt.STATE_CONNECTED)
+            directGatt
+        }
+        every { device.connectGatt(any(), true, any(), any(), any()) } answers {
+            thirdArg<android.bluetooth.BluetoothGattCallback>()
+                .onConnectionStateChange(backgroundGatt, BluetoothGatt.GATT_SUCCESS, BluetoothGatt.STATE_CONNECTED)
+            backgroundGatt
+        }
+        val sut = createSut(listOf(device), emptySet(), mockk(relaxed = true))
+        val adapter = getPrivateField(sut, "bluetoothAdapter") as BluetoothAdapter
+        every { adapter.isLe2MPhySupported } returns false
+        val searchJob = launch { sut.search(true).collect { } }
+        testScheduler.advanceUntilIdle()
+        val session = sut.sessionByAddress(address) as BDDeviceSessionImpl
+        session.gatt = oldGatt
+        val connectionInterface = getPrivateField(sut, "connectionInterface") as ConnectionInterface
+
+        // Act
+        connectionInterface.connectDevice(session)
+        connectionInterface.connectDeviceInBackground(session)
+
+        // Assert
+        verifyOrder {
+            oldGatt.close()
+            device.connectGatt(any(), false, any(), any(), any())
+            directGatt.close()
+            device.connectGatt(any(), true, any(), any(), any())
+        }
+        assertTrue(session.gatt === backgroundGatt)
+        verify(exactly = 1) { directGatt.close() }
+        verify(exactly = 0) { backgroundGatt.close() }
+        searchJob.cancel()
+    }
+
+    @Test
+    fun `background connect before Android O uses the GATT API without PHY mask`() = runTest {
+        // Arrange
+        mockkObject(AndroidBuildUtils)
+        every { AndroidBuildUtils.getBuildVersion() } returns Build.VERSION_CODES.N_MR1
+        val address = "AA:BB:CC:00:FF:0A"
+        val device = mockBluetoothDevice(address, BluetoothDevice.DEVICE_TYPE_LE)
+        val backgroundGatt = mockk<BluetoothGatt>(relaxed = true)
+        every { device.connectGatt(any(), true, any(), BluetoothDevice.TRANSPORT_LE) } answers {
+            thirdArg<android.bluetooth.BluetoothGattCallback>()
+                .onConnectionStateChange(backgroundGatt, BluetoothGatt.GATT_SUCCESS, BluetoothGatt.STATE_CONNECTED)
+            backgroundGatt
+        }
+        val sut = createSut(listOf(device), emptySet(), mockk(relaxed = true))
+        val searchJob = launch { sut.search(true).collect { } }
+        testScheduler.advanceUntilIdle()
+        val session = sut.sessionByAddress(address) as BDDeviceSessionImpl
+        val connectionInterface = getPrivateField(sut, "connectionInterface") as ConnectionInterface
+
+        // Act
+        connectionInterface.connectDeviceInBackground(session)
+
+        // Assert
+        assertTrue(session.gatt === backgroundGatt)
+        verify(exactly = 1) { device.connectGatt(any(), true, any(), BluetoothDevice.TRANSPORT_LE) }
+        verify(exactly = 0) { device.connectGatt(any(), any(), any(), any(), any()) }
         searchJob.cancel()
     }
 
@@ -868,6 +1016,7 @@ class BDDeviceListenerImplTest {
         every { bluetoothManager.adapter } returns bluetoothAdapter
         every { bluetoothAdapter.isEnabled } returns true
         every { bluetoothAdapter.bondedDevices } returns bondedDevices
+        every { bluetoothManager.getConnectedDevices(BluetoothProfile.GATT) } returns connectedDevices
         every { bluetoothManager.getConnectionState(any(), BluetoothProfile.GATT) } answers {
             if (connectedDevices.contains(firstArg<BluetoothDevice>())) BluetoothProfile.STATE_CONNECTED
             else BluetoothProfile.STATE_DISCONNECTED

@@ -6,6 +6,45 @@ import CoreBluetooth
 
 final class StreamContinuationListTest: XCTestCase {
 
+    func testCancelledUpstreamCannotFinishReplacementConsumer() async throws {
+        let firstStarted = expectation(description: "first upstream started")
+        let secondStarted = expectation(description: "replacement upstream started")
+        let firstMayFinish = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var count = 0
+        var replacement: AsyncThrowingStream<Int, Error>.Continuation?
+        let multicast = MulticastAsyncStream<Int> {
+            lock.lock()
+            count += 1
+            let current = count
+            lock.unlock()
+            if current == 1 {
+                firstStarted.fulfill()
+                firstMayFinish.wait()
+                return AsyncThrowingStream { $0.finish() }
+            }
+            return AsyncThrowingStream { continuation in
+                lock.lock(); replacement = continuation; lock.unlock()
+                secondStarted.fulfill()
+            }
+        }
+        let first = multicast.makeStream(transport: nil, checkConnection: false)
+        let firstTask = Task { for try await _ in first {} }
+        await fulfillment(of: [firstStarted], timeout: 2)
+        firstTask.cancel()
+        _ = try? await firstTask.value
+        let second = multicast.makeStream(transport: nil, checkConnection: false)
+        await fulfillment(of: [secondStarted], timeout: 2)
+        firstMayFinish.signal()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let continuation = lock.withLock { replacement }
+        continuation?.yield(42)
+        continuation?.finish()
+        var values: [Int] = []
+        for try await value in second { values.append(value) }
+        XCTAssertEqual(values, [42])
+    }
+
     func testMakeStream_checkConnectionFalse_streamIsCreated() async throws {
         // Arrange
         let list = StreamContinuationList<Int>()

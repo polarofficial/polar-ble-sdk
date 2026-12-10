@@ -46,7 +46,7 @@ class CBScanner {
     
     let central: CBCentralManager
     var state = ScannerState.idle
-    let scanSubject = PassthroughSubject<BleDeviceSession, Never>()
+    let scanSubject = PassthroughSubject<(session: BleDeviceSession, isAdvertisement: Bool), Never>()
     private var clientCount = 0
     var scanCancellable: AnyCancellable?
     var services: [CBUUID]?
@@ -61,6 +61,18 @@ class CBScanner {
         self.central = central
         self.sessions = sessions
         self.queue = queue
+    }
+
+    func nearbyResults(knownSessions: [BleDeviceSession], systemConnectedSessions: [BleDeviceSession] = []) -> AnyPublisher<BleDeviceSession, Never> {
+        let systemConnectedAddresses = Set(systemConnectedSessions.map(\.address))
+        return scanSubject
+            .filter { $0.isAdvertisement }
+            .map(\.session)
+            .prepend(systemConnectedSessions)
+            .prepend(knownSessions.publisher.filter {
+                $0.state == .sessionOpen && !systemConnectedAddresses.contains($0.address)
+            })
+            .eraseToAnyPublisher()
     }
 
     func setServices(_ services: [CBUUID]?) {

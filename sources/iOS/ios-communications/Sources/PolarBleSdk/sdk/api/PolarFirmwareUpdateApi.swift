@@ -3,19 +3,31 @@
 import Foundation
 
 public protocol PolarFirmwareUpdateApi {
-    /// Checks firmware update to given device.
+    /// Checks for a firmware update using the Polar production server.
     ///
     /// - Requires SDK feature(s): `PolarBleSdkFeature.feature_polar_firmware_update`
     /// - Parameter identifier: Polar device ID or BT address
     /// - Returns: Publisher emitting status of firmware update check
     func checkFirmwareUpdate(_ identifier: String) -> AsyncThrowingStream<CheckFirmwareUpdateStatus, Error>
 
-    /// Updates firmware to given device.
+    /// Checks for a firmware update using a custom Firmware Management API (FMA) for this call only.
+    /// - Parameter identifier: Polar device ID or BT address.
+    /// - Parameter fmaBaseURL: HTTPS base URL, optionally with a path prefix. The SDK appends `api/v1/firmware-update/check`.
+    /// - Throws: `PolarErrors.invalidArgument` for invalid URLs or URLs with credentials, a query, or a fragment.
+    func checkFirmwareUpdate(_ identifier: String, fmaBaseURL: String) throws -> AsyncThrowingStream<CheckFirmwareUpdateStatus, Error>
+
+    /// Updates firmware using package discovery through the Polar production server.
     ///
     /// - Requires SDK feature(s): `PolarBleSdkFeature.feature_polar_firmware_update`
     /// - Parameter identifier: Polar device ID or BT address
     /// - Returns: Publisher emitting status of firmware update
     func updateFirmware(_ identifier: String) -> AsyncThrowingStream<FirmwareUpdateStatus, Error>
+
+    /// Updates firmware using package discovery through a custom FMA for this call only.
+    /// - Parameter identifier: Polar device ID or BT address.
+    /// - Parameter fmaBaseURL: HTTPS base URL, optionally with a path prefix, not a firmware package URL.
+    /// - Throws: `PolarErrors.invalidArgument` for invalid URLs or URLs with credentials, a query, or a fragment.
+    func updateFirmware(_ identifier: String, fmaBaseURL: String) throws -> AsyncThrowingStream<FirmwareUpdateStatus, Error>
 
     /// Updates firmware from specific URL.
     ///

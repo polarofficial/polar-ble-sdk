@@ -17,6 +17,10 @@ struct DeviceSettingsView: View {
     @State private var isPerformingFirmwareUpdate = false
     @State private var isPerformingMultiBleStatusGet = false
     @State private var isPerformingSensorInitiatedSecurityModeGet = false
+    @State private var isSettingDeviceSecurityMode = false
+    @State private var deviceSecurityModeError: String?
+    @State private var showDeviceSecurityModeError = false
+    @State private var deviceSecurityConnectionToken = UUID()
     @State private var isObservingDeviceToHostNotifications = false
     @State private var showNotificationsAsAlerts = UserDefaults.standard.bool(forKey: "showUNNotificationsAsAlerts")
     
@@ -34,6 +38,9 @@ struct DeviceSettingsView: View {
     @State private var errorMessage = ""
     @State private var showError = false
     @State private var selectedFirmwareFileURL: URL?
+    @State private var showFirmwareApiUrlEditor = false
+    @State private var firmwareApiUrlInput = ""
+    @State private var firmwareApiUrlInvalid = false
     @State private var showFactoryResetAlert = false
     @State private var preservePairingOnFactoryReset = false
     @State private var showTelemetryDeleteAlert = false
@@ -44,6 +51,7 @@ struct DeviceSettingsView: View {
     @State private var showGenericApiView = false
     @State private var genericButtonColor = Color.clear
     @State private var showWatchFaceConfig = false
+    @State private var showDeviceAlarms = false
     @State private var toast: String? = nil
     @State private var bleSignalStrengthText: String = ""
     @State private var selectedTelemetryStreamingType: PolarDeviceTelemetryType? = nil
@@ -115,7 +123,12 @@ struct DeviceSettingsView: View {
                         }
                         .padding(.trailing)
                         HStack { Text(getMandatoryUpdateText()) }
-                        
+                        if bleSdkManager.checkFirmwareUpdateFeature.isSupported {
+                            firmwareApiUrlSettings
+                            Text(bleSdkManager.checkFirmwareUpdateFeature.status)
+                                .font(.footnote)
+                        }
+
                         Spacer()
                         
                         HStack {
@@ -644,6 +657,23 @@ struct DeviceSettingsView: View {
                             .buttonStyle(SecondaryButtonStyle(buttonState: .released))
                         }
                     }
+                    HStack {
+                        Button("device.settings.configureAlarms") {
+                            if bleSdkManager.alarmFeature.isSupported {
+                                showDeviceAlarms = true
+                            }
+                        }
+                        .sheet(isPresented: $showDeviceAlarms) {
+                            if let source = bleSdkManager.makeDeviceAlarmSource() {
+                                DeviceAlarmsView(source: source)
+                            }
+                        }
+                        .disabled(!bleSdkManager.alarmFeature.isSupported)
+                        .buttonStyle(SecondaryButtonStyle(
+                            buttonState: bleSdkManager.alarmFeature.isSupported ? .released : .disabled
+                        ))
+                        .accessibilityIdentifier("psdc.deviceSettings.configureAlarms")
+                    }
                     if bleSdkManager.telemetryDataStreamingFeature.isSupported {
                         HStack {
                             Button(bleSdkManager.isTelemetryStreaming ? "Stop telemetry streaming" : "Start telemetry streaming") {
@@ -672,6 +702,34 @@ struct DeviceSettingsView: View {
                         }
                         .padding(.vertical, 4)
                     }
+
+                    VStack(spacing: 8) {
+                        Text("Device security mode")
+                            .font(.headline)
+
+                        if isSettingDeviceSecurityMode {
+                            ProgressView()
+                        }
+
+                        Button("Set device security mode: Secure") {
+                            setDeviceSecurityMode(secure: true)
+                        }
+                        .buttonStyle(SecondaryButtonStyle(buttonState: isSettingDeviceSecurityMode ? .disabled : .released))
+                        .disabled(isSettingDeviceSecurityMode)
+
+                        Button("Set device security mode: Open") {
+                            setDeviceSecurityMode(secure: false)
+                        }
+                        .buttonStyle(SecondaryButtonStyle(buttonState: isSettingDeviceSecurityMode ? .disabled : .released))
+                        .disabled(isSettingDeviceSecurityMode)
+                    }
+                    .padding(.vertical, 8)
+                    .alert("Could not set device security mode", isPresented: $showDeviceSecurityModeError) {
+                        Button("OK", role: .cancel) { }
+                    } message: {
+                        Text(deviceSecurityModeError ?? "Unknown error")
+                    }
+
                     if bleSdkManager.fileTransferFeature.isSupported {
 
                         Button(action: {
@@ -721,6 +779,87 @@ struct DeviceSettingsView: View {
         .onAppear {
             appLogFileURL = AppLogger.ensureLogFile()
         }
+        .onChange(of: bleSdkManager.deviceId) { _ in
+            deviceSecurityConnectionToken = UUID()
+            isSettingDeviceSecurityMode = false
+            showDeviceSecurityModeError = false
+        }
+    }
+
+    private func setDeviceSecurityMode(secure: Bool) {
+        guard !isSettingDeviceSecurityMode else { return }
+        isSettingDeviceSecurityMode = true
+        let connectionToken = deviceSecurityConnectionToken
+        Task { @MainActor in
+            defer {
+                if connectionToken == deviceSecurityConnectionToken {
+                    isSettingDeviceSecurityMode = false
+                }
+            }
+            do {
+                try await bleSdkManager.setDeviceSecurityMode(secure: secure)
+            } catch {
+                guard connectionToken == deviceSecurityConnectionToken else { return }
+                deviceSecurityModeError = String(describing: error)
+                showDeviceSecurityModeError = true
+            }
+        }
+    }
+
+    private var firmwareApiUrlSettings: some View {
+        VStack {
+            Group {
+                if let endpoint = bleSdkManager.currentFirmwareUpdateApiBaseUrl {
+                    Text("Firmware update server: \(endpoint)")
+                } else {
+                    Text("Firmware update server: Polar production (default)")
+                }
+            }
+            .font(.footnote)
+            .multilineTextAlignment(.center)
+            Button("Change firmware update server") {
+                firmwareApiUrlInput = bleSdkManager.currentFirmwareUpdateApiBaseUrl ?? ""
+                firmwareApiUrlInvalid = false
+                showFirmwareApiUrlEditor = true
+            }
+            .disabled(bleSdkManager.firmwareUpdateFeature.inProgress)
+        }
+        .onChange(of: bleSdkManager.firmwareUpdateFeature.inProgress) { updating in
+            if updating { showFirmwareApiUrlEditor = false }
+        }
+        .sheet(isPresented: $showFirmwareApiUrlEditor) {
+            NavigationView {
+                Form {
+                    Text("Enter the HTTPS base URL for firmware checks and downloads, not a ZIP file URL. Leave blank to use Polar production.")
+                    TextField("HTTPS base URL", text: $firmwareApiUrlInput)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if firmwareApiUrlInvalid {
+                        Text("Enter a valid HTTPS base URL without credentials, a query, or a fragment.")
+                            .foregroundColor(.red)
+                    }
+                }
+                .navigationTitle("Firmware update server")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showFirmwareApiUrlEditor = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") {
+                            do {
+                                try bleSdkManager.setFirmwareUpdateApiBaseUrl(firmwareApiUrlInput)
+                                showFirmwareApiUrlEditor = false
+                            } catch {
+                                firmwareApiUrlInvalid = true
+                            }
+                        }
+                        .disabled(bleSdkManager.firmwareUpdateFeature.inProgress)
+                    }
+                }
+            }
+            .navigationViewStyle(.stack)
+        }
     }
 
     func getTimeButtonState() -> ButtonState {
@@ -733,9 +872,11 @@ struct DeviceSettingsView: View {
 
     func getFirmwareUpdateButtonText() -> String {
         var buttonText = "Do firmware update"
-        if let deviceId = bleSdkManager.deviceId,
+        if let file = selectedFirmwareFileURL {
+            buttonText += " to \(file.lastPathComponent)"
+        } else if let deviceId = bleSdkManager.deviceId,
            deviceId == bleSdkManager.checkFirmwareUpdateFeature.polarDeviceInfo?.deviceId,
-           let version = selectedFirmwareFileURL?.lastPathComponent ?? bleSdkManager.checkFirmwareUpdateFeature.firmwareVersionAvailable?.0 {
+           let version = bleSdkManager.checkFirmwareUpdateFeature.firmwareVersionAvailable?.0 {
             buttonText += " to \(version)"
         }
         return buttonText
@@ -743,9 +884,10 @@ struct DeviceSettingsView: View {
     
     func getMandatoryUpdateText() -> String {
         var mandatoryUpdateText = ""
-        if let deviceId = bleSdkManager.deviceId,
+        if selectedFirmwareFileURL == nil,
+           let deviceId = bleSdkManager.deviceId,
            deviceId == bleSdkManager.checkFirmwareUpdateFeature.polarDeviceInfo?.deviceId,
-           let version = selectedFirmwareFileURL?.lastPathComponent ?? bleSdkManager.checkFirmwareUpdateFeature.firmwareVersionAvailable?.0 {
+           bleSdkManager.checkFirmwareUpdateFeature.firmwareVersionAvailable != nil {
             if ((bleSdkManager.checkFirmwareUpdateFeature.firmwareVersionAvailable?.1 == true)) {
                 mandatoryUpdateText += "This is mandatory update."
             } else {
@@ -782,11 +924,13 @@ struct DeviceSettingsView: View {
     }
 
     func updateAvailable() -> Bool {
+        guard !bleSdkManager.firmwareUpdateFeature.inProgress, let deviceId = bleSdkManager.deviceId else { return false }
         if self.selectedFirmwareFileURL != nil {
             return true
         }
-        return bleSdkManager.checkFirmwareUpdateFeature.firmwareVersionAvailable != nil &&
-        bleSdkManager.firmwareUpdateFeature.inProgress == false
+        return !bleSdkManager.checkFirmwareUpdateFeature.inProgress &&
+            bleSdkManager.checkFirmwareUpdateFeature.polarDeviceInfo?.deviceId == deviceId &&
+            bleSdkManager.checkFirmwareUpdateFeature.firmwareVersionAvailable != nil
     }
 
     func getFirmwareUpdateButtonState() -> ButtonState {

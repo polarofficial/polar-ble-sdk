@@ -27,15 +27,17 @@ public struct Pfc {
         public let responseCode: UInt8
         public let opCode: UInt8
         public let status: PfcResponseCodes
+        public let rawStatusCode: UInt8
         public let payload: Data
 
         public init() {
-            responseCode = 0; opCode = 0; status = .success; payload = Data()
+            responseCode = 0; opCode = 0; status = .success; rawStatusCode = 1; payload = Data()
         }
         public init(data: Data) {
             responseCode = data[0]
             opCode = data[1]
-            status = PfcResponseCodes(rawValue: Int(data[2])) ?? .unknownErrorCode
+            rawStatusCode = data[2]
+            status = PfcResponseCodes(rawValue: Int(rawStatusCode)) ?? .unknownErrorCode
             payload = data.count > 3 ? data.subdata(in: 3..<data.count) : Data()
         }
         public func description() -> String {

@@ -72,6 +72,49 @@ public enum BleDeviceCommand: Equatable {
         }
     }
 
+    /// Connection attempts that failed (timeout, failure to connect, or a link that dropped
+    /// right after connecting) since the last stable connection. Drives reconnect backoff.
+    public internal(set) var consecutiveConnectFailures = 0
+    /// True when automatic reconnection was abandoned after too many consecutive failures.
+    /// Cleared when the application explicitly requests a new connection.
+    public internal(set) var connectionAttemptsExhausted = false
+    /// Earliest time the next automatic connection attempt is allowed.
+    var nextConnectAttemptAt: Date?
+    var connectedAt: Date?
+
+    private let pendingReconnectLock = NSLock()
+    private var pendingReconnectWorkItem: DispatchWorkItem?
+
+    /// Remembers a delayed reconnect that has not called CoreBluetooth yet.
+    func registerPendingReconnect(_ workItem: DispatchWorkItem) {
+        pendingReconnectLock.lock()
+        defer { pendingReconnectLock.unlock() }
+        pendingReconnectWorkItem = workItem
+    }
+
+    /// Takes the delayed reconnect. Returns nil if none is waiting. Only the caller that gets
+    /// the work item can run it or cancel it, so the two cannot both happen.
+    func claimPendingReconnect() -> DispatchWorkItem? {
+        pendingReconnectLock.lock()
+        defer { pendingReconnectLock.unlock() }
+        defer { pendingReconnectWorkItem = nil }
+        return pendingReconnectWorkItem
+    }
+
+    /// Cancels the delayed reconnect. Returns true if one was waiting.
+    @discardableResult
+    func cancelPendingReconnect() -> Bool {
+        guard let workItem = claimPendingReconnect() else { return false }
+        workItem.cancel()
+        return true
+    }
+
+    func resetConnectFailures() {
+        consecutiveConnectFailures = 0
+        connectionAttemptsExhausted = false
+        nextConnectAttemptAt = nil
+    }
+
     /// by default connect only from adv head
     public var connectionType = ConnectionType.connectFromAdvertisementHead
     var gattClients = [BleGattClientBase]()

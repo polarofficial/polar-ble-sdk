@@ -199,6 +199,8 @@ object BlePsFtpUtils {
      */
     class PftpOperationTimeout(detailMessage: String?) : Exception(detailMessage)
 
+    class PftpProtocolError(detailMessage: String) : Exception(detailMessage)
+
     /**
      * one of PbPftpError codes
      */

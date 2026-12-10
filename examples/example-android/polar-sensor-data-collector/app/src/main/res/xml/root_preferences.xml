@@ -1,4 +1,15 @@
 <PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+    <PreferenceCategory app:title="@string/automatic_hr_category">
+        <SwitchPreferenceCompat
+            app:key="automatic_hr_notifications"
+            app:defaultValue="true"
+            app:title="@string/automatic_hr_title"
+            app:summary="@string/automatic_hr_summary" />
+        <Preference
+            app:key="automatic_hr_restart_required"
+            app:title="@string/automatic_hr_restart_title"
+            app:selectable="false" />
+    </PreferenceCategory>
     <PreferenceCategory app:title="@string/storage_header">
         <SwitchPreferenceCompat
             app:key="@string/back_up_enabled"

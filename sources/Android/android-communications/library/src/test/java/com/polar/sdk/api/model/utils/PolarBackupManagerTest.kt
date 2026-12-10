@@ -2,6 +2,8 @@ package com.polar.sdk.api.model.utils
 
 import com.polar.androidcommunications.api.ble.BleDeviceListener
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpClient
+import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpProtocolError
+import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpResponseError
 import com.polar.sdk.impl.utils.PolarBackupManager
 import com.polar.sdk.impl.utils.PolarBackupManager.BackupFileData
 import com.polar.sdk.impl.utils.PolarFileUtils
@@ -12,8 +14,14 @@ import io.mockk.confirmVerified
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import io.mockk.every
+import io.mockk.verify
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert
 import org.junit.Test
 import protocol.PftpRequest
 import protocol.PftpResponse.*
@@ -22,6 +30,183 @@ import java.io.ByteArrayOutputStream
 class PolarBackupManagerTest {
 
     private val mockClient = mockk<BlePsFtpClient>()
+
+    private val restoreFile = BackupFileData(byteArrayOf(1, 2, 3), "/U/0/SLEEP/", "SCHIST.BPB")
+
+    private fun readback(data: ByteArray) = ByteArrayOutputStream().apply { write(data) }
+
+    @Test
+    fun `restore records folder failure and continues with next file`() = runTest {
+        val first = BackupFileData(byteArrayOf(1), "/U/0/SLEEP/", "A.BPB")
+        val second = BackupFileData(byteArrayOf(2), "/U/0/ACTIVITY/", "B.BPB")
+        val listener = mockk<BleDeviceListener>()
+        mockkObject(PolarFileUtils)
+        try {
+            coEvery { PolarFileUtils.createFolder(any(), any(), any(), any()) } answers {
+                if (secondArg<String>() == first.directory) throw IllegalStateException("folder failed")
+            }
+            every { mockClient.write(any(), any()) } returns flowOf(1L)
+            val error = Assert.assertThrows(Exception::class.java) {
+                runBlocking { PolarBackupManager(mockClient).restoreBackup("id", listOf(first, second), listener) }
+            }
+            Assert.assertTrue(error.message.orEmpty().contains("/U/0/SLEEP/A.BPB"))
+            Assert.assertTrue(error.cause?.cause is IllegalStateException)
+            verify(exactly = 1) {
+                mockClient.write(match { PftpRequest.PbPFtpOperation.parseFrom(it).path == "/U/0/ACTIVITY/B.BPB" }, any())
+            }
+        } finally {
+            unmockkObject(PolarFileUtils)
+        }
+    }
+
+    @Test
+    fun `restore propagates folder creation cancellation`() = runTest {
+        mockkObject(PolarFileUtils)
+        try {
+            coEvery { PolarFileUtils.createFolder(any(), any(), any(), any()) } throws CancellationException("cancelled")
+            Assert.assertThrows(CancellationException::class.java) {
+                runBlocking { PolarBackupManager(mockClient).restoreBackup("id", listOf(restoreFile), mockk()) }
+            }
+            verify(exactly = 0) { mockClient.write(any(), any()) }
+        } finally {
+            unmockkObject(PolarFileUtils)
+        }
+    }
+
+    @Test
+    fun `restore propagates cancellation during verification`() = runTest {
+        every { mockClient.write(any(), any()) } returns flow { throw PftpProtocolError("early response") }
+        coEvery { mockClient.request(any()) } throws CancellationException("cancelled")
+        Assert.assertThrows(CancellationException::class.java) {
+            runBlocking { PolarBackupManager(mockClient).restoreBackup("id", listOf(restoreFile), null) }
+        }
+        verify(exactly = 1) { mockClient.write(any(), any()) }
+        coVerify(exactly = 1) { mockClient.request(any()) }
+    }
+
+    private fun assertBackupCancellation(backupLine: String?, cancelledPath: String) {
+        val requests = mutableListOf<String>()
+        val sys = PbPFtpDirectory.newBuilder().apply {
+            if (backupLine != null) addEntries(PbPFtpEntry.newBuilder().setName("BACKUP.TXT").setSize(1))
+        }.build().toByteArray()
+        coEvery { mockClient.request(any()) } answers {
+            val path = PftpRequest.PbPFtpOperation.parseFrom(firstArg<ByteArray>()).path
+            requests.add(path)
+            when (path) {
+                "/SYS/" -> readback(sys)
+                "/SYS/BACKUP.TXT" -> readback(backupLine!!.toByteArray())
+                cancelledPath -> throw CancellationException("cancelled")
+                else -> throw AssertionError("Unexpected request: $path")
+            }
+        }
+        Assert.assertThrows(CancellationException::class.java) {
+            runBlocking { PolarBackupManager(mockClient).backupDevice() }
+        }
+        Assert.assertEquals(if (backupLine == null) 2 else 3, requests.size)
+        Assert.assertEquals(cancelledPath, requests.last())
+    }
+
+    @Test
+    fun `backup propagates cancellation reading file`() {
+        assertBackupCancellation(null, "/U/0/S/PHYSDATA.BPB")
+    }
+
+    @Test
+    fun `backup propagates cancellation reading folder`() {
+        assertBackupCancellation("/SYS/BT/", "/SYS/BT/")
+    }
+
+    @Test
+    fun `backup propagates cancellation reading wildcard directories`() {
+        assertBackupCancellation("/OTHER/*/SETTINGS/", "/OTHER/")
+    }
+
+    @Test
+    fun `restore accepts interrupted write only when readback matches`() = runTest {
+        every { mockClient.write(any(), any()) } returns flow { throw PftpProtocolError("early response") }
+        coEvery { mockClient.request(any()) } answers {
+            val operation = PftpRequest.PbPFtpOperation.parseFrom(firstArg<ByteArray>())
+            Assert.assertEquals(PftpRequest.PbPFtpOperation.Command.GET, operation.command)
+            Assert.assertEquals("/U/0/SLEEP/SCHIST.BPB", operation.path)
+            readback(restoreFile.data)
+        }
+
+        PolarBackupManager(mockClient).restoreBackup("id", listOf(restoreFile), null)
+
+        verify(exactly = 1) { mockClient.write(any(), any()) }
+        coVerify(exactly = 1) { mockClient.request(any()) }
+    }
+
+    @Test
+    fun `restore retries with a fresh stream and verifies successful retry`() = runTest {
+        var writes = 0
+        every { mockClient.write(any(), any()) } answers {
+            val stream = secondArg<java.io.ByteArrayInputStream>()
+            flow {
+                Assert.assertArrayEquals(restoreFile.data, stream.readBytes())
+                if (writes++ == 0) throw PftpProtocolError("early response")
+                emit(3L)
+            }
+        }
+        coEvery { mockClient.request(any()) } returnsMany listOf(readback(byteArrayOf(1)), readback(restoreFile.data))
+
+        PolarBackupManager(mockClient).restoreBackup("id", listOf(restoreFile), null)
+
+        verify(exactly = 2) { mockClient.write(any(), any()) }
+        coVerify(exactly = 2) { mockClient.request(any()) }
+    }
+
+    @Test
+    fun `restore rejects truncated retry without retrying indefinitely`() = runTest {
+        every { mockClient.write(any(), any()) } returnsMany listOf(
+            flow { throw PftpProtocolError("early response") }, flowOf(3L)
+        )
+        coEvery { mockClient.request(any()) } returns readback(byteArrayOf(1))
+
+        val error = Assert.assertThrows(Exception::class.java) {
+            runBlocking { PolarBackupManager(mockClient).restoreBackup("id", listOf(restoreFile), null) }
+        }
+
+        Assert.assertTrue(error.message!!.contains("SCHIST.BPB"))
+        verify(exactly = 2) { mockClient.write(any(), any()) }
+        coVerify(exactly = 2) { mockClient.request(any()) }
+    }
+
+    @Test
+    fun `restore fails after two interruptions when readback is unavailable`() = runTest {
+        every { mockClient.write(any(), any()) } returns flow { throw PftpProtocolError("early response") }
+        coEvery { mockClient.request(any()) } throws PftpResponseError("missing", 103)
+
+        Assert.assertThrows(Exception::class.java) {
+            runBlocking { PolarBackupManager(mockClient).restoreBackup("id", listOf(restoreFile), null) }
+        }
+        verify(exactly = 2) { mockClient.write(any(), any()) }
+        coVerify(exactly = 2) { mockClient.request(any()) }
+    }
+
+    @Test
+    fun `restore preserves device errors and still attempts remaining files`() = runTest {
+        every { mockClient.write(any(), any()) } returnsMany listOf(
+            flow { throw PftpResponseError("device error", 103) }, flowOf(3L)
+        )
+        val error = Assert.assertThrows(Exception::class.java) {
+            runBlocking { PolarBackupManager(mockClient).restoreBackup("id", listOf(restoreFile, restoreFile), null) }
+        }
+        Assert.assertTrue(error.message!!.contains("103"))
+        Assert.assertTrue(error.cause!!.cause is PftpResponseError)
+        verify(exactly = 2) { mockClient.write(any(), any()) }
+        coVerify(exactly = 0) { mockClient.request(any()) }
+    }
+
+    @Test
+    fun `restore propagates cancellation without retrying or continuing`() = runTest {
+        every { mockClient.write(any(), any()) } returns flow { throw CancellationException("cancelled") }
+        Assert.assertThrows(CancellationException::class.java) {
+            runBlocking { PolarBackupManager(mockClient).restoreBackup("id", listOf(restoreFile, restoreFile), null) }
+        }
+        verify(exactly = 1) { mockClient.write(any(), any()) }
+        coVerify(exactly = 0) { mockClient.request(any()) }
+    }
 
     @Test
     fun `backupDevice() should read and backup files`() = runTest {

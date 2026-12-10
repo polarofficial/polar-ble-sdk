@@ -20,7 +20,7 @@ abstract class PolarBleApi(val features: Set<PolarBleSdkFeature>) : PolarOnlineS
     PolarOfflineRecordingApi, PolarH10OfflineExerciseApi, PolarSdkModeApi, PolarFirmwareUpdateApi,
     PolarActivityApi, PolarSleepApi, PolarRestServiceApi, PolarTemperatureApi, PolarTrainingSessionApi,
     PolarBleLowLevelApi, PolarDeviceToHostNotificationsApi, PolarTestApi, PolarWatchFaceApi, PolarLoggingApi, PolarBleTelemetryApi,
-    PolarCompanionDeviceApi {
+    PolarCompanionDeviceApi, PolarAlarmApi {
 
     /**
      * Features available in Polar BLE SDK library
@@ -143,7 +143,12 @@ abstract class PolarBleApi(val features: Set<PolarBleSdkFeature>) : PolarOnlineS
          * [PolarBleApiCallbackProvider.polarCompanionDeviceDisappeared]; the SDK does not
          * reconnect automatically.
          */
-        FEATURE_COMPANION_DEVICE_MANAGEMENT
+        FEATURE_COMPANION_DEVICE_MANAGEMENT,
+
+        /**
+         * Feature to read and change the alarms of a Polar device. See [PolarAlarmApi].
+         */
+        FEATURE_POLAR_ALARM
     }
 
     /**
@@ -252,23 +257,25 @@ abstract class PolarBleApi(val features: Set<PolarBleSdkFeature>) : PolarOnlineS
     abstract fun setApiLogger(logger: PolarBleApiLogger)
 
     /**
-     * Starts searching for BLE devices when subscribed. Search continues as long as observable is
-     * subscribed or error. Each found device is emitted only once. By default searches only for Polar devices,
-     * but can be controlled by [.setPolarFilter]. If [.setPolarFilter] is false
-     * then searches for any BLE heart rate capable devices.
+     * Starts searching for BLE devices when collected and waits if Bluetooth is off.
+     * Reports devices connected to the SDK or the system, and devices that advertise during
+     * the search. A disconnected device is not reported based on a cached entry alone.
+     * Results require a device name, Polar device ID, and address. Use [setPolarFilter] to
+     * control the scan prefilter.
      *
-     * @return Flowable stream of [PolarDeviceInfo]
+     * @return Flow of [PolarDeviceInfo]
      */
     abstract fun searchForDevice(): Flow<PolarDeviceInfo>
 
     /**
-     * Starts searching for BLE devices when subscribed. Search continues as long as observable is
-     * subscribed or error. Each found device is emitted only once. By default searches only for Polar devices,
-     * but can be controlled by [.setPolarFilter]. If [.setPolarFilter] is false
-     * then searches for any BLE heart rate capable devices.
+     * Starts searching for BLE devices when collected and waits if Bluetooth is off.
+     * Reports devices connected to the SDK or the system, and devices that advertise during
+     * the search. A disconnected device is not reported based on a cached entry alone.
+     * Results require a device name, Polar device ID, and address. Use [setPolarFilter] to
+     * control the scan prefilter.
      *
      * @param withRequiredDeviceNamePrefix - returned devices are filtered on given device name prefix string. Default: "Polar".
-     * @return Flowable stream of [PolarDeviceInfo]
+     * @return Flow of [PolarDeviceInfo]
      */
     abstract fun searchForDevice(withRequiredDeviceNamePrefix: String? = "Polar"): Flow<PolarDeviceInfo>
 
@@ -576,6 +583,8 @@ abstract class PolarBleApi(val features: Set<PolarBleSdkFeature>) : PolarOnlineS
 
     /**
      * Delete data [PolarStoredDataType] from a device. Note that you will need to await for completion. Requires feature [PolarBleSdkFeature.FEATURE_POLAR_DEVICE_CONTROL]
+     * For AUTO_SAMPLE, a non-null cutoff also removes successfully downloaded files that cannot be
+     * decoded or have no valid date. A null cutoff leaves AUTO_SAMPLE files unchanged.
      *
      * @param identifier, Polar device ID or BT address
      * @param dataType, [PolarStoredDataType] A specific data type that shall be deleted
@@ -647,6 +656,18 @@ abstract class PolarBleApi(val features: Set<PolarBleSdkFeature>) : PolarOnlineS
      * @return true if multi BLE connection has been enabled, false otherwise.
      */
     abstract suspend fun getMultiBLEConnectionMode(identifier: String): Boolean
+
+    /**
+     * Set the security mode on a connected device that supports configuring it.
+     * Requires [PolarBleSdkFeature.FEATURE_POLAR_FEATURES_CONFIGURATION_SERVICE].
+     *
+     * @param identifier Polar device ID or Bluetooth address
+     * @param secure `true` for Secure mode, `false` for Open mode
+     * @throws com.polar.sdk.api.errors.PolarOperationNotSupported if the device reports that the operation is unsupported
+     * @throws com.polar.sdk.api.errors.PolarSecurityModeException if the response does not match the command
+     * or the device returns another non-success status
+     */
+    abstract suspend fun setSecurityMode(identifier: String, secure: Boolean)
 
     /**
      * Enable Sensor Initiated Security Mode on a given device. Requires feature [PolarBleSdkFeature.FEATURE_POLAR_FEATURES_CONFIGURATION_SERVICE]

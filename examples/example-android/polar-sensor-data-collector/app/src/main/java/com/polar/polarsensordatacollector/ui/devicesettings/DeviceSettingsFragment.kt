@@ -58,6 +58,7 @@ import com.polar.sdk.api.model.PolarUserDeviceSettings
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -83,6 +84,10 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
     private lateinit var ppiModeLedButton: Button
 
     private lateinit var deviceToHostNotificationsButton: Button
+
+    private lateinit var configureDeviceAlarmsButton: Button
+
+    private val alarmsViewModel: DeviceAlarmsViewModel by viewModels()
 
     private lateinit var readTimeButton: Button
     private lateinit var writeTimeButton: Button
@@ -110,6 +115,7 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
     private lateinit var doFirmwareUpdateGroup: ConstraintLayout
     private lateinit var doFirmwareUpdateButton: Button
     private lateinit var doFirmwareUpdateCustomUrlButton: Button
+    private var firmwareUpdateApiUrlDialog: AlertDialog? = null
     private lateinit var firmwareUpdateStatusText: TextView
 
     private lateinit var userDataSelectionSpinner: Spinner
@@ -169,6 +175,8 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         viewModel = ViewModelProvider(this)[DeviceSettingsViewModel::class.java]
         setupViews(view)
+        setupDeviceSecurityMode(view)
+        val changeFirmwareUpdateApiUrlButton = view.findViewById<Button>(R.id.firmware_update_api_url_button)
 
         viewLifecycleOwner.lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -233,11 +241,13 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
 
         viewLifecycleOwner.lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.uiCheckFirmwareUpdateStatus.collect { status ->
-                    doFirmwareUpdateButton.isEnabled = when (status) {
-                        is CheckFirmwareUpdateStatus.CheckFwUpdateAvailable -> true
-                        else -> false
-                    }
+                combine(viewModel.uiCheckFirmwareUpdateStatus, viewModel.uiFirmwareUpdateInProgress) { status, updating ->
+                    status to updating
+                }.collect { (status, updating) ->
+                    doFirmwareUpdateButton.isEnabled = !updating && status is CheckFirmwareUpdateStatus.CheckFwUpdateAvailable
+                    doFirmwareUpdateCustomUrlButton.isEnabled = !updating
+                    changeFirmwareUpdateApiUrlButton.isEnabled = !updating
+                    if (updating) firmwareUpdateApiUrlDialog?.dismiss()
                 }
             }
         }
@@ -305,6 +315,10 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
 
         deviceToHostNotificationsButton.setOnClickListener {
             viewModel.toggleDeviceToHostNotifications()
+        }
+
+        configureDeviceAlarmsButton.setOnClickListener {
+            viewModel.openDeviceAlarmsActivity(requireContext())
         }
 
         setExerciseButton.setOnClickListener {
@@ -420,6 +434,14 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
                 }
                 .setNegativeButton(getText(R.string.cancel), null)
                 .show()
+        }
+
+        val currentFirmwareUpdateApiUrl = view.findViewById<TextView>(R.id.firmware_update_api_url_current)
+        showCurrentFirmwareUpdateApiUrl(currentFirmwareUpdateApiUrl)
+        changeFirmwareUpdateApiUrlButton.setOnClickListener {
+            if (!viewModel.uiFirmwareUpdateInProgress.value) {
+                showFirmwareUpdateApiUrlDialog(currentFirmwareUpdateApiUrl)
+            }
         }
 
         userDataDeletionSelectButton.setOnClickListener {
@@ -573,6 +595,14 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
 
         viewLifecycleOwner.lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                alarmsViewModel.alarmsAvailable.collect { available ->
+                    configureDeviceAlarmsButton.isEnabled = available
+                }
+            }
+        }
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.telemetryAvailable.collect { available ->
                     telemetryGroup.visibility = if (available) VISIBLE else GONE
                     startTelemetryButton.isEnabled = available
@@ -658,6 +688,30 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
         }
     }
 
+    private fun setupDeviceSecurityMode(view: View) {
+        val status = view.findViewById<TextView>(R.id.device_security_mode_status)
+        val openButton = view.findViewById<Button>(R.id.device_security_mode_set_open_button)
+        val secureButton = view.findViewById<Button>(R.id.device_security_mode_set_secure_button)
+
+        openButton.setOnClickListener { viewModel.setDeviceSecurityMode(secure = false) }
+        secureButton.setOnClickListener { viewModel.setDeviceSecurityMode(secure = true) }
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.uiDeviceSecurityMode.collect { state ->
+                    status.setText(when {
+                        state.isLoading -> R.string.device_security_mode_loading
+                        state.secure == true -> R.string.device_security_mode_secure
+                        state.secure == false -> R.string.device_security_mode_open
+                        else -> R.string.device_security_mode_unknown
+                    })
+                    openButton.isEnabled = !state.isLoading
+                    secureButton.isEnabled = !state.isLoading
+                }
+            }
+        }
+    }
+
     private fun setupViews(view: View) {
         sdkModeToggleButton = view.findViewById(R.id.sdk_mode_toggle_button)
         sdkModeProgress = view.findViewById(R.id.sdk_mode_progress)
@@ -667,6 +721,7 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
         ppiModeLedButton = view.findViewById(R.id.ppi_mode_toggle_led_button)
 
         deviceToHostNotificationsButton = view.findViewById(R.id.device_to_host_notifications_button)
+        configureDeviceAlarmsButton = view.findViewById(R.id.configure_device_alarms_button)
 
         readTimeButton = view.findViewById(R.id.time_settings_read_button)
         writeTimeButton = view.findViewById(R.id.time_settings_write_button)
@@ -891,6 +946,48 @@ class DeviceSettingsFragment : Fragment(R.layout.fragment_device_settings) {
                 readTimeButton.isEnabled = false
             }
         }
+    }
+
+    private fun showCurrentFirmwareUpdateApiUrl(label: TextView) {
+        val current = viewModel.currentFirmwareUpdateApiBaseUrl ?: getString(R.string.firmware_update_api_url_default)
+        label.text = getString(R.string.firmware_update_api_url_current, current)
+    }
+
+    private fun showFirmwareUpdateApiUrlDialog(currentUrlLabel: TextView) {
+        val input = EditText(requireContext()).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+            setHint(R.string.firmware_update_api_url_default)
+            setText(viewModel.currentFirmwareUpdateApiBaseUrl)
+            setSelection(length())
+        }
+        val dialog = AlertDialog.Builder(requireContext())
+            .setTitle(R.string.firmware_update_api_url)
+            .setMessage(R.string.firmware_update_api_url_description)
+            .setView(input)
+            .setPositiveButton(R.string.firmware_update_api_url_save, null)
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        firmwareUpdateApiUrlDialog = dialog
+        dialog.setOnDismissListener { firmwareUpdateApiUrlDialog = null }
+        dialog.show()
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val baseUrl = input.text.toString().trim().ifEmpty { null }
+            try {
+                viewModel.setFirmwareUpdateApiBaseUrl(baseUrl)
+                showCurrentFirmwareUpdateApiUrl(currentUrlLabel)
+                dialog.dismiss()
+            } catch (_: IllegalArgumentException) {
+                input.error = getString(R.string.firmware_update_api_url_invalid)
+                input.requestFocus()
+            }
+        }
+    }
+
+    override fun onDestroyView() {
+        firmwareUpdateApiUrlDialog?.dismiss()
+        firmwareUpdateApiUrlDialog = null
+        super.onDestroyView()
     }
 
     private fun firmwareUpdateStateChange(status: String) {

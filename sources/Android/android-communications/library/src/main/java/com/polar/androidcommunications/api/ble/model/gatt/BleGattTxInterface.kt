@@ -4,6 +4,7 @@ import com.polar.androidcommunications.api.ble.exceptions.BleCharacteristicNotFo
 import com.polar.androidcommunications.api.ble.exceptions.BleGattNotInitialized
 import com.polar.androidcommunications.api.ble.exceptions.BleServiceNotFound
 import java.util.UUID
+import kotlinx.coroutines.Job
 
 /**
  * Note any of these functions might be called from different thread
@@ -59,4 +60,22 @@ interface BleGattTxInterface {
     fun isCharacteristicWriteInFlight(): Boolean
 
     fun isConnected(): Boolean
+}
+
+internal interface BleConnectionScopedGattTx : BleGattTxInterface {
+    fun connectionToken(): Long
+
+    /**
+     * @param retryJob standalone signal [Job] without children; cancelling it abandons a pending
+     * authentication retry of this request.
+     * @param retryDiscarded called when an authentication retry of this request is abandoned
+     */
+    fun setCharacteristicNotify(
+        serviceUuid: UUID,
+        characteristicUuid: UUID,
+        enable: Boolean,
+        connectionToken: Long,
+        retryJob: Job?,
+        retryDiscarded: (() -> Unit)?
+    )
 }

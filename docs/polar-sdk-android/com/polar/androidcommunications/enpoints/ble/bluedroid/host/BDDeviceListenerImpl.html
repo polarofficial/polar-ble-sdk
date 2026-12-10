@@ -326,7 +326,7 @@ extends <a href=../../../../api/ble/BleDeviceListener.html>BleDeviceListener</a>
                                             </td>
                                             <th class="colSecond" scope="row"><code><a href=BDDeviceListenerImpl.html#search(java.lang.Boolean)>search</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a> fetchKnownDevices) </code>
                                             </th>
-                                            <td class="colLast">Produces: onNext:      When a advertisement has been detected &lt;BR&gt;&lt;/BR&gt; onError:     if scan start fails propagates BleStartScanError with error code &lt;BR&gt;&lt;/BR&gt; onCompleted: Non produced &lt;BR&gt;&lt;/BR&gt;</td>
+                                            <td class="colLast">Scans for live BLE advertisements, optionally emitting known sessions before scan results.</td>
                                         </tr>
                                         
                                         <tr id="i9" class="rowColor">
@@ -736,7 +736,7 @@ extends <a href=../../../../api/ble/BleDeviceListener.html>BleDeviceListener</a>
                                     <li class="blockList">
                                         <h4>search</h4>
                                         <pre class="methodSignature">@<a href=https://developer.android.com/reference/kotlin/androidx/annotation/RequiresPermission.html>RequiresPermission</a>(value = &quot;android.permission.BLUETOOTH_CONNECT&quot;) Flow&lt;<a href=../../../../api/ble/model/BleDeviceSession.html>BleDeviceSession</a>&gt; <a href=BDDeviceListenerImpl.html#search(java.lang.Boolean)>search</a>(<a href=https://developer.android.com/reference/kotlin/java/lang/Boolean.html>Boolean</a> fetchKnownDevices)</pre>
-                                        <div class="block"><p>Produces: onNext:      When a advertisement has been detected &lt;BR&gt;&lt;/BR&gt; onError:     if scan start fails propagates BleStartScanError with error code &lt;BR&gt;&lt;/BR&gt; onCompleted: Non produced &lt;BR&gt;&lt;/BR&gt;</p></div>
+                                        <div class="block"><p>Scans for live BLE advertisements, optionally emitting known sessions before scan results. A known session does not imply that the device is nearby or connected. Use searchForNearbyDevices for discovery without these cached results.</p></div>
 
                                         <dl>
 
@@ -744,14 +744,14 @@ extends <a href=../../../../api/ble/BleDeviceListener.html>BleDeviceListener</a>
                                             <dt><span class="paramLabel">Parameters:</span></dt>
                                             
                                             
-                                            <dd><code>fetchKnownDevices</code> - , fetch known devices means bonded, already connected and already found devices &lt;BR&gt;&lt;/BR&gt;</dd>
+                                            <dd><code>fetchKnownDevices</code> - If <code>true</code>, also emits the session cache, including sessions for previously seen or bonded devices and devices Android reports as GATT-connected or connecting.</dd>
                                             
                                             
                                         
 
                                         
                                             <dt><span class="returnLabel">Returns:</span></dt>
-                                            <dd><p>Flow stream &lt;BR&gt;&lt;/BR&gt;</p></dd>
+                                            <dd><p>A flow of device sessions that does not complete normally. Scan-start failures are reported as <a href=../../../../api/ble/exceptions/BleStartScanError.html>com.polar.androidcommunications.api.ble.exceptions.BleStartScanError</a>.</p></dd>
                                         
 
                                         

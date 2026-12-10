@@ -55,6 +55,30 @@
                         app:layout_constraintTop_toTopOf="@id/do_firmware_update_button"
                         app:layout_constraintBottom_toBottomOf="@id/do_firmware_update_button" />
 
+                    <TextView
+                        android:id="@+id/firmware_update_api_url_current"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="16dp"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center"
+                        android:textAppearance="?attr/textAppearanceBody2"
+                        android:textColor="@color/color_gray"
+                        app:layout_constraintStart_toStartOf="parent"
+                        app:layout_constraintEnd_toEndOf="parent"
+                        app:layout_constraintTop_toBottomOf="@id/do_firmware_update_button" />
+
+                    <Button
+                        android:id="@+id/firmware_update_api_url_button"
+                        style="@style/Widget.App.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/firmware_update_api_url_change"
+                        android:textAppearance="?attr/textAppearanceSubtitle1"
+                        app:layout_constraintStart_toStartOf="parent"
+                        app:layout_constraintEnd_toEndOf="parent"
+                        app:layout_constraintTop_toBottomOf="@id/firmware_update_api_url_current" />
+
                 </androidx.constraintlayout.widget.ConstraintLayout>
 
                 <TextView
@@ -715,6 +739,20 @@
                     app:layout_constraintBottom_toBottomOf="@id/watch_face_complications_header" />
             </androidx.constraintlayout.widget.ConstraintLayout>
 
+                <Button
+                        android:id="@+id/configure_device_alarms_button"
+                        style="@style/Widget.App.Button.OutlinedButton"
+                        android:layout_width="@dimen/settings_single_button_width"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/settings_row_spacing"
+                        android:layout_marginStart="10dp"
+                        android:enabled="false"
+                        android:text="@string/configure_device_alarms"
+                        android:textAppearance="?attr/textAppearanceSubtitle1"
+                        app:layout_constraintEnd_toEndOf="parent"
+                        app:layout_constraintStart_toStartOf="parent"
+                        app:layout_constraintTop_toBottomOf="@+id/watch_face_complications_group" />
+
                 <androidx.constraintlayout.widget.ConstraintLayout
                     android:id="@+id/telemetry_group"
                     android:layout_width="match_parent"
@@ -722,7 +760,7 @@
                     android:layout_marginTop="@dimen/settings_row_spacing"
                     app:layout_constraintEnd_toEndOf="parent"
                     app:layout_constraintStart_toStartOf="parent"
-                    app:layout_constraintTop_toBottomOf="@+id/watch_face_complications_group">
+                    app:layout_constraintTop_toBottomOf="@+id/configure_device_alarms_button">
 
                 <TextView
                     android:id="@+id/telemetry_header"
@@ -762,6 +800,47 @@
                     android:ellipsize="marquee"/>
             </androidx.constraintlayout.widget.ConstraintLayout>
 
+            <LinearLayout
+                android:id="@+id/device_security_mode_group"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/settings_row_spacing"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintTop_toBottomOf="@id/telemetry_group">
+
+                <TextView
+                    android:id="@+id/device_security_mode_status"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:text="@string/device_security_mode_unknown"
+                    android:textAppearance="@android:style/TextAppearance.Material.Caption" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/device_security_mode_set_open_button"
+                        style="@style/Widget.App.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/device_security_mode_set_open" />
+
+                    <Button
+                        android:id="@+id/device_security_mode_set_secure_button"
+                        style="@style/Widget.App.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:text="@string/device_security_mode_set_secure" />
+                </LinearLayout>
+            </LinearLayout>
+
             <Button
                     android:id="@+id/generic_api_button"
                     style="@style/Widget.App.Button.OutlinedButton"
@@ -774,7 +853,7 @@
                     android:textAppearance="?attr/textAppearanceSubtitle1"
                     app:layout_constraintStart_toStartOf="parent"
                     app:layout_constraintEnd_toEndOf="parent"
-                    app:layout_constraintTop_toBottomOf="@+id/telemetry_group" />
+                    app:layout_constraintTop_toBottomOf="@id/device_security_mode_group" />
 
             </androidx.constraintlayout.widget.ConstraintLayout>
         </androidx.core.widget.NestedScrollView>

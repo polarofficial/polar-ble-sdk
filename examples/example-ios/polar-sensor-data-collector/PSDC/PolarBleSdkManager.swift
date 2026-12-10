@@ -78,14 +78,27 @@ class PolarBleSdkManager : ObservableObject {
     
     @Published var checkFirmwareUpdateFeature = CheckFirmwareUpdateFeature()
     @Published var firmwareUpdateFeature = FirmwareUpdateFeature()
-    
+    @Published private(set) var currentFirmwareUpdateApiBaseUrl: String?
+    private static let firmwareUpdateApiBaseUrlKey = "firmware_update_api_base_url"
+    private var firmwareCheckTask: Task<Void, Never>?
+
     @Published var generalMessage: Message? = nil
     @Published private(set) var deviceStoppedStreamMessage: Message? = nil
     private var pendingDeviceStoppedStreams: Set<PolarDeviceDataType> = []
     private var deviceStoppedStreamMessageTask: Task<Void, Never>?
     @Published private(set) var hrChargingWarning: Message? = nil
+    @Published private(set) var hrStopInProgress = false
     private var hrChargingWarningState = HrChargingWarningState()
     private var hrStreamingGeneration: UUID?
+    private var hrStreamingDeviceId: String?
+    private var hrRestartPending = false
+    private var hrReconnectObserved = false
+    private var hrReconnectReady = false
+    private var hrStreamLogURL: URL?
+    private var hrLogNeedsNewline = false
+    var isHrStreamStopping: Bool {
+        hrStopInProgress || (hrStreamingGeneration != nil && hrStreamingDeviceId == nil)
+    }
     @Published var logConfig: LogConfig? = nil
     @Published var hrRecordingData: HrRecordingFeature = HrRecordingFeature()
     @Published var ecgRecordingData: EcgRecordingFeature = EcgRecordingFeature()
@@ -98,17 +111,17 @@ class PolarBleSdkManager : ObservableObject {
     @Published var skinTemperatureRecordingData: SkinTemperatureRecordingFeature = SkinTemperatureRecordingFeature()
     @Published var pressureRecordingData: PressureRecordingFeature = PressureRecordingFeature()
     @Published var sleepRecordingFeature: SleepRecordingFeature = SleepRecordingFeature()
-    
+
     @Published var trainingSessionEntries: TrainingSessionEntries = TrainingSessionEntries()
     @Published var trainingSessionData: TrainingSessionData = TrainingSessionData()
     @Published var exerciseState = ExerciseUIState()
-    
+
     @Published var deviceConnected: Bool = false
-    
+
     @Published var userDeviceSettings: UserDeviceSettingsFeature
     @Published var multiBleFeature: FeatureSupported = FeatureSupported()
     @Published var sensorInitiatedSecurityModeSupported: FeatureSupported = FeatureSupported()
-    
+
     @Published var genericApiFileList: [String] = []
     @Published var genericApiFileData: Data = Data()
     @Published var lastHrBroadcastData: PolarHrBroadcastData? = nil
@@ -139,6 +152,7 @@ class PolarBleSdkManager : ObservableObject {
     @Published var fileTransferFeature = FeatureSupported()
     @Published var activityDataFeature = FeatureSupported()
     @Published var watchFaceFeature = FeatureSupported()
+    @Published var alarmFeature = FeatureSupported()
     @Published var telemetryDataStreamingFeature = FeatureSupported()
     @Published var exerciseData: PolarExerciseData? = nil
     @Published var h10ExerciseEntry: PolarExerciseEntry?
@@ -179,6 +193,7 @@ class PolarBleSdkManager : ObservableObject {
     init(api: PolarBleApi, owner: PolarBleDeviceManager? = nil) {
         self.api = api
         self.owner = owner
+        self.currentFirmwareUpdateApiBaseUrl = owner?.firmwareUpdateApiBaseUrl
         self.isBluetoothOn = api.isBlePowered
         self.userDeviceSettings = UserDeviceSettingsFeature(deviceUserLocation: PolarUserDeviceSettings.DeviceLocation.UNDEFINED)
         AppLogger.ensureLogFile()
@@ -187,11 +202,13 @@ class PolarBleSdkManager : ObservableObject {
 
     /// Standalone initialiser kept for SwiftUI Previews and legacy call sites.
     init(restoreIdentifier: String? = nil) {
-        self.api = PolarBleApiDefaultImpl.polarImplementation(
+        let api = PolarBleApiDefaultImpl.polarImplementation(
             DispatchQueue.main,
             features: [],
             restoreIdentifier: restoreIdentifier ?? "com.polar.PolarSensorDataCollector-iOS.preview"
         )
+        self.api = api
+        self.currentFirmwareUpdateApiBaseUrl = Self.restoreFirmwareUpdateApiBaseUrl(defaults: .standard)
         self.isBluetoothOn = self.api.isBlePowered
         self.userDeviceSettings = UserDeviceSettingsFeature(deviceUserLocation: PolarUserDeviceSettings.DeviceLocation.UNDEFINED)
         AppLogger.ensureLogFile()
@@ -294,6 +311,9 @@ extension PolarBleSdkManager {
     
     
     func disconnectFromDevice(device : PolarDeviceInfo) {
+        if hrStreamingDeviceId == device.deviceId && hrRestartPending {
+            cancelPendingHrRestart()
+        }
         do {
             guard connectedDevices.contains(where: { $0.deviceId == device.deviceId }) else {
                 AppLogger.log("Not connected to \(device.deviceId), ignoring disconnect")
@@ -301,6 +321,9 @@ extension PolarBleSdkManager {
             }
             AppLogger.log("disconnectFromDevice \(device.deviceId)")
             try api.disconnectFromDevice(device.deviceId)
+            if hrStreamingDeviceId == device.deviceId {
+                cancelPendingHrRestart()
+            }
             // Disconnects are handled in PolarBleApiObserver.deviceDisconnected(_:info:)
             // Where control is returned to updateStateWhenDeviceDisconnected(device : PolarDeviceInfo)
         } catch let err {
@@ -320,6 +343,14 @@ extension PolarBleSdkManager {
         guard false == updatingDevices.contains(where: { $0.deviceId == deviceId}) else {
             AppLogger.log("Device \(deviceId) is being updated, ignoring disconnect during firmware update")
             return
+        }
+
+        if hrStreamingDeviceId == deviceId {
+            hrRestartPending = true
+            hrReconnectObserved = false
+            hrReconnectReady = false
+            onlineStreamingFeature.isStreaming[.hr] = .reconnecting
+            onlineStreamingTasks[.hr]?.cancel()
         }
         
         pendingConnectedDevices.removeValue(forKey: deviceId)
@@ -350,16 +381,9 @@ extension PolarBleSdkManager {
     }
     
     private func checkFirmwareUpdateNeeded() -> Bool {
-        if let deviceId = deviceId {
-            if (false == firmwareUpdateFeature.inProgress &&
-                nil == checkFirmwareUpdateFeature.firmwareVersionAvailable) {
-                return true
-            }
-            if deviceId != checkFirmwareUpdateFeature.polarDeviceInfo?.deviceId {
-                return true
-            }
-        }
-        return false
+        guard let deviceId = deviceId, !firmwareUpdateFeature.inProgress else { return false }
+        return deviceId != checkFirmwareUpdateFeature.polarDeviceInfo?.deviceId ||
+            (!checkFirmwareUpdateFeature.inProgress && checkFirmwareUpdateFeature.firmwareVersionAvailable == nil)
     }
     
     func autoConnect() {
@@ -710,6 +734,8 @@ extension PolarBleSdkManager {
                 try pressureStreamStart(settings: PolarSensorSetting(polarSensorSettings))
             case .skinTemperature:
                 try skinTemperatureStreamStart(settings: PolarSensorSetting(polarSensorSettings))
+            case .derivedMeasurement:
+                AppLogger.log("Derived measurement online streaming is not supported")
             }
         } catch let err {
             AppLogger.log("Settings validation failed for datatype \(feature.displayName), error: \(err)")
@@ -758,6 +784,12 @@ extension PolarBleSdkManager {
     }
 
     func onlineStreamStop(feature: PolarBleSdk.PolarDeviceDataType) {
+        if feature == .hr && hrRestartPending {
+            cancelPendingHrRestart()
+            onlineRecordingDataTypes.removeAll { $0 == .hr }
+            HrDataHolder.shared.clear()
+            return
+        }
         guard let id = deviceId else {
             somethingFailed(text: "Device is not connected \(deviceConnectionState)")
             return
@@ -768,6 +800,11 @@ extension PolarBleSdkManager {
         let stoppedHrGeneration = hrStreamingGeneration
         onlineRecordingDataTypes.removeAll { $0 == feature }
         if feature == .hr {
+            hrStopInProgress = true
+            hrStreamingDeviceId = nil
+            hrRestartPending = false
+            hrReconnectReady = false
+            hrReconnectObserved = false
             updateHrChargingWarning(hrChargingWarningState.setStreamingDevice(nil))
         }
 
@@ -787,7 +824,7 @@ extension PolarBleSdkManager {
                     case .temperature:     try await api.stopStreaming(id, type: .temperature)
                     case .pressure:        try await api.stopStreaming(id, type: .pressure)
                     case .skinTemperature: try await api.stopStreaming(id, type: .skinTemperature)
-                    case .hr: break
+                    case .hr, .derivedMeasurement: break
                     }
                 }
                 AppLogger.log("onlineStreamStop succeeded: \(feature)")
@@ -796,6 +833,10 @@ extension PolarBleSdkManager {
                 somethingFailed(text: "onlineStreamStop failed for \(feature.displayName): \(error)")
             }
             capturedTask?.cancel()
+            if feature == .hr {
+                await capturedTask?.value
+                self.hrStopInProgress = false
+            }
             if feature != .hr || self.hrStreamingGeneration == stoppedHrGeneration {
                 self.onlineStreamingFeature.isStreaming[feature] = .success(url: nil)
             }
@@ -835,7 +876,14 @@ extension PolarBleSdkManager {
         do {
             let offlineRecStatus = try await api.getOfflineRecordingStatus(device.deviceId)
             AppLogger.log("Enabled offline rec features \(offlineRecStatus)")
-            await MainActor.run { offlineRecordingFeature.isRecording = offlineRecStatus }
+            // Derived ACC is reported separately by the SDK; show it as an ongoing ACC recording.
+            var isRecording = offlineRecStatus
+            let derivedActive = isRecording.removeValue(forKey: .derivedMeasurement) ?? false
+            if derivedActive { isRecording[.acc] = true }
+            await MainActor.run {
+                offlineRecordingFeature.isRecording = isRecording
+                derivedRecordingActive = derivedActive
+            }
         } catch {
             AppLogger.log("Failed to get status of offline recording \(error)")
         }
@@ -1068,6 +1116,9 @@ extension PolarBleSdkManager {
     }
     
     func isStreamOn(feature: PolarBleSdk.PolarDeviceDataType) -> Bool {
+        if feature == .hr, case .reconnecting = onlineStreamingFeature.isStreaming[feature] {
+            return hrRestartPending
+        }
         guard case .inProgress = self.onlineStreamingFeature.isStreaming[feature] else { return false }
         return onlineStreamingTasks[feature] != nil
     }
@@ -1096,6 +1147,10 @@ extension PolarBleSdkManager {
         onlineStreamingTasks.removeValue(forKey: feature)
         onlineRecordingDataTypes.removeAll { $0 == feature }
         if feature == .hr {
+            hrStreamingDeviceId = nil
+            hrRestartPending = false
+            hrReconnectObserved = false
+            hrReconnectReady = false
             updateHrChargingWarning(hrChargingWarningState.setStreamingDevice(nil))
         }
         hrChargingWarning = nil
@@ -1442,47 +1497,121 @@ extension PolarBleSdkManager {
         }
     }
     
+    private func cancelPendingHrRestart() {
+        hrStreamingDeviceId = nil
+        hrRestartPending = false
+        hrReconnectObserved = false
+        hrReconnectReady = false
+        onlineStreamingTasks[.hr]?.cancel()
+        onlineStreamingFeature.isStreaming[.hr] = .success(url: hrStreamLogURL)
+        updateHrChargingWarning(hrChargingWarningState.setStreamingDevice(nil))
+    }
+
+    private func restartHrStreamIfReady() {
+        guard hrRestartPending, hrReconnectObserved, hrReconnectReady,
+              let id = hrStreamingDeviceId, case .connected(let device) = deviceConnectionState,
+              device.deviceId == id, onlineStreamingTasks[.hr] == nil else { return }
+        hrRestartPending = false
+        startHrStream(device: device, appendTo: hrStreamLogURL)
+    }
+
     func hrStreamStart() {
         if case .connected(let device) = deviceConnectionState {
-            let generation = UUID()
-            hrStreamingGeneration = generation
-            onlineStreamingFeature.isStreaming[.hr] = OnlineStreamingState.inProgress
-
-            let logFile: (url: URL, fileHandle: FileHandle)? = openOnlineStreamLogFile(type: .hr)
-            
-            onlineStreamingTasks[.hr] = Task {
-                defer {
-                    if let fileHandle = logFile?.fileHandle { self.closeOnlineStreamLogFile(fileHandle) }
-                    if self.hrStreamingGeneration == generation {
-                        self.hrStreamingGeneration = nil
-                        self.onlineStreamingTasks.removeValue(forKey: .hr)
-                        self.updateHrChargingWarning(self.hrChargingWarningState.setStreamingDevice(nil))
-                        self.onlineStreamingFeature.isStreaming[.hr] = OnlineStreamingState.success(url: logFile?.url)
-                    }
-                }
-                guard !Task.isCancelled else { return }
-                do {
-                    for try await data in api.startHrStreaming(device.deviceId) {
-                        guard !Task.isCancelled else { break }
-                        if let fileHandle = logFile?.fileHandle { self.writeOnlineStreamLogFile(fileHandle, data) }
-                        AppLogger.log("HR    BPM: \(data[0].hr) rrs: \(data[0].rrsMs) rrAvailable: \(data[0].rrAvailable) contact status: \(data[0].contactStatus) contact supported: \(data[0].contactStatusSupported)")
-                        self.hrRecordingData.hr = data[0].hr
-                        self.hrRecordingData.rrs = data[0].rrsMs
-                        self.hrRecordingData.rrAvailable = data[0].rrAvailable
-                        self.hrRecordingData.contactStatus = data[0].contactStatus
-                        self.hrRecordingData.contactStatusSupported = data[0].contactStatusSupported
-                        HrDataHolder.shared.updateHr(Int(data[0].hr))
-                    }
-                    AppLogger.log("Hr stream completed")
-                } catch {
-                    AppLogger.log("Hr stream failed: \(error)")
-                    if let fileHandle = logFile?.fileHandle { self.writeErrorOnlineStreamLogFile(fileHandle, error) }
-                }
+            guard hrStreamingGeneration == nil else {
+                AppLogger.log("HR stream is still stopping")
+                return
             }
-            updateHrChargingWarning(hrChargingWarningState.setStreamingDevice(device.deviceId))
+            hrStreamingDeviceId = device.deviceId
+            hrRestartPending = false
+            hrReconnectObserved = false
+            hrReconnectReady = false
+            hrStreamLogURL = nil
+            hrLogNeedsNewline = false
+            startHrStream(device: device, appendTo: nil)
         } else {
             AppLogger.log("Device is not connected \(deviceConnectionState)")
         }
+    }
+
+    private func startHrStream(device: PolarDeviceInfo, appendTo previousURL: URL?) {
+        let generation = UUID()
+        hrStreamingGeneration = generation
+        onlineStreamingFeature.isStreaming[.hr] = OnlineStreamingState.inProgress
+
+        let logFile: (url: URL, fileHandle: FileHandle)?
+        if let previousURL {
+            do {
+                let handle = try FileHandle(forWritingTo: previousURL)
+                handle.seekToEndOfFile()
+                if hrLogNeedsNewline {
+                    handle.write(Data("\n".utf8))
+                    hrLogNeedsNewline = false
+                }
+                logFile = (previousURL, handle)
+            } catch {
+                AppLogger.log("Failed to reopen HR stream log: \(error)")
+                somethingFailed(text: "Failed to reopen HR stream log: \(error)")
+                logFile = nil
+            }
+        } else {
+            logFile = openOnlineStreamLogFile(type: .hr)
+            hrStreamLogURL = logFile?.url
+        }
+
+        onlineStreamingTasks[.hr] = Task {
+            defer {
+                if let fileHandle = logFile?.fileHandle { self.closeOnlineStreamLogFile(fileHandle) }
+                if self.hrStreamingGeneration == generation {
+                    self.hrStreamingGeneration = nil
+                    self.onlineStreamingTasks.removeValue(forKey: .hr)
+                    self.updateHrChargingWarning(self.hrChargingWarningState.setStreamingDevice(nil))
+                    if self.hrRestartPending {
+                        self.onlineStreamingFeature.isStreaming[.hr] = .reconnecting
+                        self.restartHrStreamIfReady()
+                    } else {
+                        self.hrStreamingDeviceId = nil
+                        self.onlineStreamingFeature.isStreaming[.hr] = .success(url: self.hrStreamLogURL)
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                for try await data in api.startHrStreaming(device.deviceId) {
+                    guard !Task.isCancelled, self.hrStreamingGeneration == generation,
+                          self.hrStreamingDeviceId == device.deviceId,
+                          !self.hrRestartPending else { break }
+                    if let fileHandle = logFile?.fileHandle { self.writeOnlineStreamLogFile(fileHandle, data) }
+                    AppLogger.log("HR    BPM: \(data[0].hr) rrs: \(data[0].rrsMs) rrAvailable: \(data[0].rrAvailable) contact status: \(data[0].contactStatus) contact supported: \(data[0].contactStatusSupported)")
+                    self.hrRecordingData.hr = data[0].hr
+                    self.hrRecordingData.rrs = data[0].rrsMs
+                    self.hrRecordingData.rrAvailable = data[0].rrAvailable
+                    self.hrRecordingData.contactStatus = data[0].contactStatus
+                    self.hrRecordingData.contactStatusSupported = data[0].contactStatusSupported
+                    HrDataHolder.shared.updateHr(Int(data[0].hr))
+                }
+                AppLogger.log("Hr stream completed")
+            } catch {
+                AppLogger.log("Hr stream failed: \(error)")
+                if let fileHandle = logFile?.fileHandle {
+                    self.writeErrorOnlineStreamLogFile(fileHandle, error)
+                    self.hrLogNeedsNewline = true
+                }
+                let disconnected: Bool
+                switch error {
+                case BleGattException.gattDisconnected, PolarErrors.deviceNotConnected:
+                    disconnected = true
+                default:
+                    disconnected = false
+                }
+                if disconnected, self.hrStreamingGeneration == generation,
+                   self.hrStreamingDeviceId == device.deviceId, !self.hrRestartPending {
+                    self.hrRestartPending = true
+                    self.hrReconnectObserved = false
+                    self.hrReconnectReady = false
+                }
+            }
+        }
+        updateHrChargingWarning(hrChargingWarningState.setStreamingDevice(device.deviceId))
     }
     
     func temperatureStreamStart(settings: PolarBleSdk.PolarSensorSetting) {
@@ -2222,106 +2351,157 @@ extension PolarBleSdkManager {
         }
     }
     
-    func checkFirmwareUpdate() async {
+    static func restoreFirmwareUpdateApiBaseUrl(defaults: UserDefaults) -> String? {
+        guard let preference = defaults.string(forKey: firmwareUpdateApiBaseUrlKey) else { return nil }
+        do {
+            return try saveFirmwareUpdateApiBaseUrl(preference, defaults: defaults)
+        } catch {
+            defaults.removeObject(forKey: firmwareUpdateApiBaseUrlKey)
+            return nil
+        }
+    }
 
-        if case .connected(let device) = deviceConnectionState {
-            do {
-                Task { @MainActor [weak self] in
-                    guard let self = self else { return }
-                    self.checkFirmwareUpdateFeature = CheckFirmwareUpdateFeature(isSupported: true, status: "starting...", inProgress: true, polarDeviceInfo: device)
-                }
-                do {
-                    for try await status in api.checkFirmwareUpdate(device.deviceId) {
-                        await MainActor.run { [weak self] in
-                            guard let self else { return }
-                            switch status {
-                            case .checkFwUpdateAvailable(let version, let mandatory):
-                                checkFirmwareUpdateFeature.firmwareVersionAvailable = (version, mandatory)
-                                checkFirmwareUpdateFeature.status = "checkFwUpdateAvailable: \(version), mandatoryUpdate: \(String(describing: mandatory))"
-                            case .checkFwUpdateFailed(let details):
-                                checkFirmwareUpdateFeature.status = "checkFwUpdateFailed: \(details)"
-                            case .checkFwUpdateNotAvailable(let details):
-                                checkFirmwareUpdateFeature.status = "checkFwUpdateNotAvailable: \(details)"
-                            }
-                            checkFirmwareUpdateFeature.inProgress = false
-                        }
-                    }
-                } catch {
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        checkFirmwareUpdateFeature.status = "Error: \(error.localizedDescription)"
-                        checkFirmwareUpdateFeature.inProgress = false
-                    }
-                }
-            }
+    static func saveFirmwareUpdateApiBaseUrl(_ input: String, defaults: UserDefaults) throws -> String? {
+        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.isEmpty {
+            defaults.removeObject(forKey: firmwareUpdateApiBaseUrlKey)
+            return nil
+        }
+        guard var components = URLComponents(string: value),
+              components.scheme?.lowercased() == "https",
+              let host = components.host, !host.isEmpty,
+              host.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              components.port.map({ (1...65535).contains($0) }) ?? true else {
+            throw PolarErrors.invalidArgument(description: "Invalid firmware update server URL")
+        }
+        components.scheme = "https"
+        components.host = host.lowercased()
+        if components.port == 443 { components.port = nil }
+        if !components.percentEncodedPath.hasSuffix("/") { components.percentEncodedPath += "/" }
+        guard let url = components.url else {
+            throw PolarErrors.invalidArgument(description: "Invalid firmware update server URL")
+        }
+        let normalized = url.absoluteString
+        defaults.set(normalized, forKey: firmwareUpdateApiBaseUrlKey)
+        return normalized
+    }
+
+    func setFirmwareUpdateApiBaseUrl(_ input: String) throws {
+        guard !firmwareUpdateFeature.inProgress else { return }
+        if let owner = owner {
+            try owner.setFirmwareUpdateApiBaseUrl(input)
         } else {
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                self.checkFirmwareUpdateFeature.status = "No device connected."
-                self.checkFirmwareUpdateFeature.inProgress = false
+            let endpoint = try Self.saveFirmwareUpdateApiBaseUrl(input, defaults: .standard)
+            firmwareUpdateApiBaseUrlDidChange(endpoint)
+        }
+    }
+
+    func firmwareUpdateApiBaseUrlDidChange(_ endpoint: String?) {
+        guard currentFirmwareUpdateApiBaseUrl != endpoint else { return }
+        currentFirmwareUpdateApiBaseUrl = endpoint
+        checkFirmwareUpdateFeature.firmwareVersionAvailable = nil
+        if checkFirmwareUpdateFeature.isSupported, !firmwareUpdateFeature.inProgress {
+            checkFirmwareUpdate()
+        }
+    }
+
+    func checkFirmwareUpdate() {
+        guard !firmwareUpdateFeature.inProgress else { return }
+        firmwareCheckTask?.cancel()
+        guard case .connected(let device) = deviceConnectionState else {
+            checkFirmwareUpdateFeature.status = "No device connected."
+            checkFirmwareUpdateFeature.inProgress = false
+            return
+        }
+        checkFirmwareUpdateFeature = CheckFirmwareUpdateFeature(isSupported: true, status: "Checking for firmware updates…", inProgress: true, polarDeviceInfo: device)
+        let endpoint = currentFirmwareUpdateApiBaseUrl
+        firmwareCheckTask = Task { [weak self] in
+            guard let self = self, !Task.isCancelled else { return }
+            defer {
+                if !Task.isCancelled { checkFirmwareUpdateFeature.inProgress = false }
+            }
+            do {
+                let stream = try endpoint.map { try api.checkFirmwareUpdate(device.deviceId, fmaBaseURL: $0) }
+                    ?? api.checkFirmwareUpdate(device.deviceId)
+                for try await status in stream {
+                    guard !Task.isCancelled, deviceId == device.deviceId else { return }
+                    switch status {
+                    case .checkFwUpdateAvailable(let version, let mandatory):
+                        checkFirmwareUpdateFeature.firmwareVersionAvailable = (version, mandatory)
+                        checkFirmwareUpdateFeature.status = "checkFwUpdateAvailable: \(version), mandatoryUpdate: \(String(describing: mandatory))"
+                    case .checkFwUpdateFailed(let details):
+                        checkFirmwareUpdateFeature.status = "checkFwUpdateFailed: \(details)"
+                    case .checkFwUpdateNotAvailable(let details):
+                        checkFirmwareUpdateFeature.status = "checkFwUpdateNotAvailable: \(details)"
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, deviceId == device.deviceId else { return }
+                checkFirmwareUpdateFeature.status = "Error: \(error.localizedDescription)"
             }
         }
-        
     }
-    
+
     func updateFirmware(withFirmwareURL firmwareURL: URL?) async {
-        if case .connected(let device) = deviceConnectionState {
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                self.firmwareUpdateFeature = FirmwareUpdateFeature(isSupported: true, status: "starting...", inProgress: true)
+        guard !firmwareUpdateFeature.inProgress else { return }
+        guard case .connected(let device) = deviceConnectionState else {
+            firmwareUpdateFeature.status = "No device connected."
+            return
+        }
+        firmwareCheckTask?.cancel()
+        checkFirmwareUpdateFeature.inProgress = false
+        firmwareUpdateFeature = FirmwareUpdateFeature(isSupported: true, status: "starting...", inProgress: true)
+        let badgeId = "FWU-\(device.deviceId)"
+        var reconnectOnFailure = false
+        defer {
+            updatingDevices.removeAll { $0.deviceId == device.deviceId }
+            firmwareUpdateFeature.inProgress = false
+            if reconnectOnFailure {
+                connectToDevice(withId: device.deviceId)
+            } else if !Task.isCancelled {
+                checkFirmwareUpdate()
             }
-            let badgeId = "FWU-\(deviceId ?? "")"
-            let stream = firmwareURL != nil ? api.updateFirmware(device.deviceId, fromFirmwareURL: firmwareURL!) : api.updateFirmware(device.deviceId)
-            do {
-                for try await status in stream {
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        switch status {
-                        case .fetchingFwUpdatePackage(let details):
-                            firmwareUpdateFeature.status = "fetchingFwUpdatePackage: \(details)"
-                            showUNUserNotification(id: badgeId, title: "Fetching firmware", body: details)
-                            updatingDevices.append(device)
-                        case .preparingDeviceForFwUpdate(let details):
-                            firmwareUpdateFeature.status = "preparingDeviceForFwUpdate: \(details)"
-                            showUNUserNotification(id: badgeId, title: "Preparing device for update", body: details)
-                        case .writingFwUpdatePackage(let details):
-                            firmwareUpdateFeature.status = "writingFwUpdatePackage: \(details)"
-                            showUNUserNotification(id: badgeId, title: "Writing firmware to device", body: details)
-                        case .finalizingFwUpdate(let details):
-                            firmwareUpdateFeature.status = "finalizingFwUpdate: \(details)"
-                            showUNUserNotification(id: badgeId, title: "Finalizing update", body: details)
-                        case .fwUpdateCompletedSuccessfully(let details):
-                            firmwareUpdateFeature.status = "fwUpdateCompletedSuccessfully: \(details)"
-                            showUNUserNotification(id: badgeId, title: "Firmware update complete", body: details)
-                            firmwareUpdateFeature.inProgress = false
-                        case .fwUpdateNotAvailable(let details):
-                            firmwareUpdateFeature.status = "fwUpdateNotAvailable: \(details)"
-                            showUNUserNotification(id: badgeId, title: "Firmware update not available", body: details)
-                            firmwareUpdateFeature.inProgress = false
-                        case .fwUpdateFailed(let details):
-                            firmwareUpdateFeature.status = "fwUpdateFailed: \(details)"
-                            showUNUserNotification(id: badgeId, title: "Firmware update failed", body: details)
-                            firmwareUpdateFeature.inProgress = false
-                        }
-                    }
+        }
+        do {
+            let stream: AsyncThrowingStream<FirmwareUpdateStatus, Error>
+            if let firmwareURL {
+                stream = api.updateFirmware(device.deviceId, fromFirmwareURL: firmwareURL)
+            } else if let endpoint = currentFirmwareUpdateApiBaseUrl {
+                stream = try api.updateFirmware(device.deviceId, fmaBaseURL: endpoint)
+            } else {
+                stream = api.updateFirmware(device.deviceId)
+            }
+            for try await status in stream {
+                switch status {
+                case .fetchingFwUpdatePackage(let details):
+                    firmwareUpdateFeature.status = "fetchingFwUpdatePackage: \(details)"
+                    showUNUserNotification(id: badgeId, title: "Fetching firmware", body: details)
+                    updatingDevices.append(device)
+                case .preparingDeviceForFwUpdate(let details):
+                    firmwareUpdateFeature.status = "preparingDeviceForFwUpdate: \(details)"
+                    showUNUserNotification(id: badgeId, title: "Preparing device for update", body: details)
+                case .writingFwUpdatePackage(let details):
+                    firmwareUpdateFeature.status = "writingFwUpdatePackage: \(details)"
+                    showUNUserNotification(id: badgeId, title: "Writing firmware to device", body: details)
+                case .finalizingFwUpdate(let details):
+                    firmwareUpdateFeature.status = "finalizingFwUpdate: \(details)"
+                    showUNUserNotification(id: badgeId, title: "Finalizing update", body: details)
+                case .fwUpdateCompletedSuccessfully(let details):
+                    firmwareUpdateFeature.status = "fwUpdateCompletedSuccessfully: \(details)"
+                    showUNUserNotification(id: badgeId, title: "Firmware update complete", body: details)
+                case .fwUpdateNotAvailable(let details):
+                    firmwareUpdateFeature.status = "fwUpdateNotAvailable: \(details)"
+                    showUNUserNotification(id: badgeId, title: "Firmware update not available", body: details)
+                case .fwUpdateFailed(let details):
+                    firmwareUpdateFeature.status = "fwUpdateFailed: \(details)"
+                    showUNUserNotification(id: badgeId, title: "Firmware update failed", body: details)
                 }
-                updatingDevices.removeAll { $0.deviceId == device.deviceId }
-                await checkFirmwareUpdate()
-            } catch {
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    firmwareUpdateFeature.status = "Error: \(error)"
-                    firmwareUpdateFeature.inProgress = false
-                    updatingDevices.removeAll { $0.deviceId == device.deviceId }
-                    connectToDevice(withId: device.deviceId)
-                }
             }
-        } else {
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                self.firmwareUpdateFeature.status = "No device connected."
-                self.firmwareUpdateFeature.inProgress = false
-            }
+        } catch {
+            firmwareUpdateFeature.status = "Error: \(error)"
+            reconnectOnFailure = true
         }
     }
     
@@ -2374,22 +2554,39 @@ extension PolarBleSdkManager {
 
     func getSleep(start: Date, end: Date) async {
         if case .connected(let device) = deviceConnectionState {
+            activityRecordingData.sleepStatuses = []
             do {
-                let sleepData = try await DeviceApiCallSerializer.shared.serialize(device.deviceId) { try await api.getSleep(identifier: device.deviceId, fromDate: start, toDate: end) }
-                Task {@MainActor in
-                    if (!sleepData.isEmpty) {
-                        dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
-                        encoder.dateEncodingStrategy = .formatted(dateFormatter)
-                        let sleepJson = try encoder.encode(sleepData)
-                        self.activityRecordingData.data = String(data: sleepJson, encoding: String.Encoding.utf8)!
-                        self.activityRecordingData.loadingState = ActivityRecordingDataLoadingState.success
-                    } else {
-                        dateFormatter.dateFormat = "yyyy-MM-dd"
-                        self.activityRecordingData.loadingState = ActivityRecordingDataLoadingState.failed(error: "No sleep data found for dates \(dateFormatter.string(from: start)) - \(dateFormatter.string(from: end))")
-                    }
+                let outcomes = try await DeviceApiCallSerializer.shared.serialize(device.deviceId) {
+                    try await api.getSleepResults(identifier: device.deviceId, fromDate: start, toDate: end)
                 }
-            } catch let err {
-                self.activityRecordingData.loadingState = ActivityRecordingDataLoadingState.failed(error: "Failed to load sleep analysis result, \(err)")
+                try Task.checkCancellation()
+                let sleepData = outcomes.compactMap { outcome -> PolarSleepData.PolarSleepAnalysisResult? in
+                    if case .available(_, let result) = outcome { return result }
+                    return nil
+                }
+                let dayFormatter = DateFormatter()
+                dayFormatter.locale = Locale(identifier: "en_US_POSIX")
+                dayFormatter.dateFormat = "yyyy-MM-dd"
+                let statuses = outcomes.map { outcome in
+                    let status: String
+                    switch outcome {
+                    case .available: status = "Available"
+                    case .notFound: status = "Not found on device at time of request"
+                    case .failure(_, let cause): status = "Fetch failed: \(cause)"
+                    }
+                    return "\(dayFormatter.string(from: outcome.date)): \(status)"
+                }
+                let timestampFormatter = DateFormatter()
+                timestampFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+                let sleepEncoder = JSONEncoder()
+                sleepEncoder.dateEncodingStrategy = .formatted(timestampFormatter)
+                activityRecordingData.data = String(decoding: try sleepEncoder.encode(sleepData), as: UTF8.self)
+                activityRecordingData.sleepStatuses = statuses
+                activityRecordingData.loadingState = .success
+            } catch is CancellationError {
+                return
+            } catch {
+                activityRecordingData.loadingState = .failed(error: "Failed to load sleep analysis result, \(error)")
             }
         }
     }
@@ -3088,6 +3285,21 @@ extension PolarBleSdkManager {
         }
     }
 
+    private func isAlarmApiAvailable(_ identifier: String) async -> Bool {
+        do {
+            let services = try await api.listRestApiServices(identifier: identifier)
+            return (services.pathsForServices ?? [:]).values.contains { $0.split(separator: "/").last == "ALARM.API" }
+        } catch {
+            AppLogger.log("Alarm API availability check failed: \(error)")
+            return false
+        }
+    }
+
+    func makeDeviceAlarmSource() -> DeviceAlarmSource? {
+        guard case .connected(let device) = deviceConnectionState else { return nil }
+        return PolarDeviceAlarmSource(api: api, identifier: device.deviceId)
+    }
+
     private func describeUserDeviceSettingsError(_ error: Error) -> String {
         guard let polarError = error as? PolarErrors else {
             return error.localizedDescription
@@ -3208,6 +3420,8 @@ extension PolarBleSdkManager {
             result = "TIMESTAMP PRESSURE(mBar)\n"
         case .skinTemperature:
             result = "TIMESTAMP SKIN_TEMPERATURE(Celcius)\n"
+        case .derivedMeasurement:
+            result = "" // Derived ACC is handled in a separate func, derivedAccDataHeaderString
         }
         return result
     }
@@ -3493,6 +3707,12 @@ extension PolarBleSdkManager {
         }
     }
     
+    func setDeviceSecurityMode(secure: Bool) async throws {
+        guard let deviceId = deviceId else { throw PolarErrors.deviceNotConnected }
+        AppLogger.log("Setting device security mode to \(secure ? "Secure" : "Open")")
+        try await api.setSecurityMode(identifier: deviceId, secure: secure)
+    }
+
     func setSensorInitiatedSecurityMode(enabled: Bool) async {
         if case .connected(_) = deviceConnectionState {
             do {
@@ -3991,6 +4211,8 @@ fileprivate extension PolarDeviceDataType {
             return "PRE"
         case .skinTemperature:
             return "SKIN TEMP"
+        case .derivedMeasurement:
+            return "DERIVED"
         }
     }
 }
@@ -4054,6 +4276,10 @@ extension PolarBleSdkManager : PolarBleApiObserver {
     nonisolated func deviceConnected(_ device: PolarDeviceInfo) {
         AppLogger.log("DEVICE CONNECTED: \(device)")
         Task { @MainActor in
+            if self.hrRestartPending && self.hrStreamingDeviceId == device.deviceId {
+                self.hrReconnectObserved = true
+                self.hrReconnectReady = false
+            }
             self.pendingConnectedDevices[device.deviceId] = device
             self.deviceConnectionState = .connecting(device)
         }
@@ -4124,7 +4350,19 @@ extension PolarBleSdkManager : PolarBleApiDeviceFeaturesObserver {
 
     nonisolated func bleSdkFeaturesReadiness(_ identifier: String, ready: [PolarBleSdkFeature], unavailable: [PolarBleSdkFeature]) {
         Task { @MainActor in
+            let hadPendingConnection = self.pendingConnectedDevices[identifier] != nil
             self.completeConnectionWhenFeaturesReady(identifier, ready: ready, unavailable: unavailable)
+            if hadPendingConnection, self.hrRestartPending, self.hrReconnectObserved,
+               self.hrStreamingDeviceId == identifier,
+               case .connected(let device) = self.deviceConnectionState, device.deviceId == identifier {
+                if ready.contains(.feature_hr) {
+                    self.hrReconnectReady = true
+                    self.restartHrStreamIfReady()
+                } else {
+                    self.cancelPendingHrRestart()
+                    self.somethingFailed(text: NSLocalizedString("online.hr.reconnectUnavailable", comment: ""))
+                }
+            }
         }
         
         // Initialize SDK feature dependent PSDC features:
@@ -4235,9 +4473,7 @@ extension PolarBleSdkManager : PolarBleApiDeviceFeaturesObserver {
                 self.firmwareUpdateFeature.isSupported = true
                 self.checkFirmwareUpdateFeature.isSupported = true
                 if checkFirmwareUpdateNeeded() {
-                    Task {
-                        await checkFirmwareUpdate()
-                    }
+                    checkFirmwareUpdate()
                 }
             }
         }
@@ -4272,6 +4508,12 @@ extension PolarBleSdkManager : PolarBleApiDeviceFeaturesObserver {
         if ready.contains(.feature_polar_file_transfer) {
             Task { @MainActor in
                 self.fileTransferFeature.isSupported = true
+            }
+        }
+
+        if ready.contains(.feature_polar_alarm) {
+            Task { @MainActor in
+                self.alarmFeature.isSupported = await self.isAlarmApiAvailable(identifier)
             }
         }
 

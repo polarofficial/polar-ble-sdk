@@ -24,6 +24,9 @@ class GetGattCallbackTest {
         val deviceSession = mockk<BDDeviceSessionImpl>(relaxed = true)
 
         every { sessions.getSession(gatt) } returns deviceSession
+        every { deviceSession.isGattActive(gatt) } returns true
+        every { deviceSession.clearDisconnectReasonIfCurrent(gatt) } returns true
+        every { deviceSession.dispatchGattEvent(any(), any()) } answers { secondArg<Runnable>().run() }
         every { connectionHandler.deviceDisconnected(any()) } just runs
         every { gatt.close() } just runs
         every { gatt.device } returns mockk(relaxed = true) { every { address } returns "AA:BB:CC:DD:EE:FF" }

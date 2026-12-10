@@ -20,6 +20,7 @@ $dokka.location:com.polar.androidcommunications.api.ble.model.gatt.client.psftp/
 $dokka.location:com.polar.androidcommunications.api.ble.model.gatt.client.psftp/BlePsFtpUtils.MessageType///PointingToDeclaration/com/polar/androidcommunications/api/ble/model/gatt/client/psftp/BlePsFtpUtils.MessageType.html
 $dokka.location:com.polar.androidcommunications.api.ble.model.gatt.client.psftp/BlePsFtpUtils.PftpNotificationMessage///PointingToDeclaration/com/polar/androidcommunications/api/ble/model/gatt/client/psftp/BlePsFtpUtils.PftpNotificationMessage.html
 $dokka.location:com.polar.androidcommunications.api.ble.model.gatt.client.psftp/BlePsFtpUtils.PftpOperationTimeout///PointingToDeclaration/com/polar/androidcommunications/api/ble/model/gatt/client/psftp/BlePsFtpUtils.PftpOperationTimeout.html
+$dokka.location:com.polar.androidcommunications.api.ble.model.gatt.client.psftp/BlePsFtpUtils.PftpProtocolError///PointingToDeclaration/com/polar/androidcommunications/api/ble/model/gatt/client/psftp/BlePsFtpUtils.PftpProtocolError.html
 $dokka.location:com.polar.androidcommunications.api.ble.model.gatt.client.psftp/BlePsFtpUtils.PftpResponseError///PointingToDeclaration/com/polar/androidcommunications/api/ble/model/gatt/client/psftp/BlePsFtpUtils.PftpResponseError.html
 $dokka.location:com.polar.androidcommunications.api.ble.model.gatt.client.psftp/BlePsFtpUtils.PftpRfc76ResponseHeader///PointingToDeclaration/com/polar/androidcommunications/api/ble/model/gatt/client/psftp/BlePsFtpUtils.PftpRfc76ResponseHeader.html
 $dokka.location:com.polar.androidcommunications.api.ble.model.gatt.client.psftp/BlePsFtpUtils.Rfc76SequenceNumber///PointingToDeclaration/com/polar/androidcommunications/api/ble/model/gatt/client/psftp/BlePsFtpUtils.Rfc76SequenceNumber.html
@@ -75,6 +76,7 @@ $dokka.location:com.polar.androidcommunications.enpoints.ble.bluedroid.host/Attr
 $dokka.location:com.polar.androidcommunications.enpoints.ble.bluedroid.host/BDBondingListener.BondStateObserver///PointingToDeclaration/com/polar/androidcommunications/enpoints/ble/bluedroid/host/BDBondingListener.BondStateObserver.html
 $dokka.location:com.polar.androidcommunications.enpoints.ble.bluedroid.host/BDBondingListener.BondingObserver///PointingToDeclaration/com/polar/androidcommunications/enpoints/ble/bluedroid/host/BDBondingListener.BondingObserver.html
 $dokka.location:com.polar.androidcommunications.http.client/RetrofitClient.Companion///PointingToDeclaration/com/polar/androidcommunications/http/client/RetrofitClient.Companion.html
+$dokka.location:com.polar.sdk.api.errors/PolarSecurityModeException.Reason///PointingToDeclaration/com/polar/sdk/api/errors/PolarSecurityModeException.Reason.html
 $dokka.location:com.polar.sdk.api.model.activity/AutomaticSampleTriggerType.Companion///PointingToDeclaration/com/polar/sdk/api/model/activity/AutomaticSampleTriggerType.Companion.html
 $dokka.location:com.polar.sdk.api.model.activity/IntervalStatus.Companion///PointingToDeclaration/com/polar/sdk/api/model/activity/IntervalStatus.Companion.html
 $dokka.location:com.polar.sdk.api.model.activity/Movement.Companion///PointingToDeclaration/com/polar/sdk/api/model/activity/Movement.Companion.html
@@ -86,6 +88,12 @@ $dokka.location:com.polar.sdk.api.model.activity/PolarActivityClass.Companion///
 $dokka.location:com.polar.sdk.api.model.activity/PolarDailyBalanceFeedBack.Companion///PointingToDeclaration/com/polar/sdk/api/model/activity/PolarDailyBalanceFeedBack.Companion.html
 $dokka.location:com.polar.sdk.api.model.activity/PolarReadinessForSpeedAndStrengthTraining.Companion///PointingToDeclaration/com/polar/sdk/api/model/activity/PolarReadinessForSpeedAndStrengthTraining.Companion.html
 $dokka.location:com.polar.sdk.api.model.activity/SkinContact.Companion///PointingToDeclaration/com/polar/sdk/api/model/activity/SkinContact.Companion.html
+$dokka.location:com.polar.sdk.api.model.alarm/PolarAlarmRepeat.Daily///PointingToDeclaration/com/polar/sdk/api/model/alarm/PolarAlarmRepeat.Daily.html
+$dokka.location:com.polar.sdk.api.model.alarm/PolarAlarmRepeat.Days///PointingToDeclaration/com/polar/sdk/api/model/alarm/PolarAlarmRepeat.Days.html
+$dokka.location:com.polar.sdk.api.model.alarm/PolarAlarmRepeat.Once///PointingToDeclaration/com/polar/sdk/api/model/alarm/PolarAlarmRepeat.Once.html
+$dokka.location:com.polar.sdk.api.model.sleep/PolarSleepFetchResult.Available///PointingToDeclaration/com/polar/sdk/api/model/sleep/PolarSleepFetchResult.Available.html
+$dokka.location:com.polar.sdk.api.model.sleep/PolarSleepFetchResult.Failure///PointingToDeclaration/com/polar/sdk/api/model/sleep/PolarSleepFetchResult.Failure.html
+$dokka.location:com.polar.sdk.api.model.sleep/PolarSleepFetchResult.NotFound///PointingToDeclaration/com/polar/sdk/api/model/sleep/PolarSleepFetchResult.NotFound.html
 $dokka.location:com.polar.sdk.api.model.sleep/SleepRating.Companion///PointingToDeclaration/com/polar/sdk/api/model/sleep/SleepRating.Companion.html
 $dokka.location:com.polar.sdk.api.model.sleep/SleepWakeState.Companion///PointingToDeclaration/com/polar/sdk/api/model/sleep/SleepWakeState.Companion.html
 $dokka.location:com.polar.sdk.api.model.trainingsession/PolarTrainingSessionFetchResult.Complete///PointingToDeclaration/com/polar/sdk/api/model/trainingsession/PolarTrainingSessionFetchResult.Complete.html
@@ -181,6 +189,7 @@ com.polar.sdk.api
 com.polar.sdk.api.errors
 com.polar.sdk.api.model
 com.polar.sdk.api.model.activity
+com.polar.sdk.api.model.alarm
 com.polar.sdk.api.model.restapi
 com.polar.sdk.api.model.sleep
 com.polar.sdk.api.model.trainingsession

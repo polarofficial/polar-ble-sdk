@@ -9,6 +9,301 @@ import CoreBluetooth
 /// Unit tests for `PolarBleApiImpl`.
 final class PolarBleApiImplTests: XCTestCase {
 
+    private final class HrNotificationTransport: MockPolarGattServiceTransmitter {
+        var onWrite: ((Bool) -> Void)?
+
+        override func setCharacteristicNotify(_ parent: BleGattClientBase, serviceUuid: CBUUID, characteristicUuid: CBUUID, notify: Bool) throws {
+            try super.setCharacteristicNotify(parent, serviceUuid: serviceUuid, characteristicUuid: characteristicUuid, notify: notify)
+            onWrite?(notify)
+        }
+    }
+
+    func testFactorySnapshotsHrNotificationOption() {
+        var options = PolarBleSdkOptions()
+        options.automaticallySubscribeToHrNotifications = false
+        let api = PolarBleApiDefaultImpl.polarImplementation(
+            DispatchQueue(label: "test.options"), features: [.feature_hr], options: options
+        ) as! PolarBleApiImpl
+        options.automaticallySubscribeToHrNotifications = true
+
+        XCTAssertFalse(api.automaticallySubscribeToHrNotifications)
+    }
+
+    func testFactoryWithoutOptionsKeepsAutomaticHrNotifications() {
+        let api = PolarBleApiDefaultImpl.polarImplementation(
+            DispatchQueue(label: "test.default-options"), features: [.feature_hr]
+        ) as! PolarBleApiImpl
+
+        XCTAssertTrue(api.automaticallySubscribeToHrNotifications)
+    }
+
+    func testOnDemandHrStreamEnablesAndStopDisablesNotifications() async throws {
+        let transport = HrNotificationTransport()
+        let enabled = expectation(description: "HR notifications enabled")
+        let disabled = expectation(description: "HR notifications disabled")
+        transport.onWrite = { $0 ? enabled.fulfill() : disabled.fulfill() }
+        let client = BleHrClient(gattServiceTransmitter: transport, automaticallySubscribeToHrNotifications: false)
+        let session = MockMultiClientBleDeviceSession(clients: [client])
+        let utils = MockDynamicServiceClientUtils(listener: MockCBDeviceListenerImpl())
+        utils.hrSession = session
+        var options = PolarBleSdkOptions()
+        options.automaticallySubscribeToHrNotifications = false
+        let api = MockDynamicBleApiImpl(serviceUtils: utils, options: options)
+        let stream = api.startHrStreaming(deviceId)
+        let received = expectation(description: "HR sample delivered")
+        let consumer = Task {
+            for try await data in stream {
+                XCTAssertEqual(data.first?.hr, 60)
+                received.fulfill()
+            }
+        }
+
+        await fulfillment(of: [enabled], timeout: 2)
+        client.processServiceData(BleHrClient.HR_MEASUREMENT, data: Data([0, 60]), err: 0)
+        await fulfillment(of: [received], timeout: 2)
+        try await api.stopHrStreaming(deviceId)
+        await fulfillment(of: [disabled], timeout: 2)
+        try await consumer.value
+    }
+
+    func testOnDemandHrIsListedBeforeStreamingStarts() async throws {
+        let hrTransport = HrNotificationTransport()
+        let hrClient = BleHrClient(gattServiceTransmitter: hrTransport, automaticallySubscribeToHrNotifications: false)
+        let pmdTransport = MockPolarGattServiceTransmitter()
+        let pmdClient = MockBlePmdClient(gattServiceTransmitter: pmdTransport)
+        pmdClient.readFeatureReturnValue = .success([.acc])
+        let utils = MockDynamicServiceClientUtils(listener: MockCBDeviceListenerImpl())
+        utils.hrSession = MockMultiClientBleDeviceSession(clients: [hrClient])
+        utils.pmdSession = MockPmdBleDeviceSession(mockPmdClient: pmdClient)
+        var options = PolarBleSdkOptions()
+        options.automaticallySubscribeToHrNotifications = false
+        let api = MockDynamicBleApiImpl(serviceUtils: utils, options: options)
+
+        let types = try await api.getAvailableOnlineStreamDataTypes(deviceId)
+        XCTAssertEqual(types, [.hr, .acc])
+    }
+
+    private final class ObservedHrClient: BleHrClient, @unchecked Sendable {
+        var observed: XCTestExpectation?
+
+        override func observeHrNotifications(_ checkConnection: Bool) -> AsyncThrowingStream<BleHrNotification, Error> {
+            let stream = super.observeHrNotifications(checkConnection)
+            observed?.fulfill()
+            return stream
+        }
+    }
+
+    private final class HrValueRecorder: PolarBleApiDeviceHrObserver {
+        var received: XCTestExpectation?
+        private(set) var hr: UInt8?
+
+        func hrValueReceived(_ identifier: String, data: (hr: UInt8, rrs: [Int], rrsMs: [Int], contact: Bool, contactSupported: Bool)) {
+            hr = data.hr
+            received?.fulfill()
+        }
+    }
+
+    private final class HrServiceSession: MockMultiClientBleDeviceSession {
+        override func monitorServicesDiscovered(_ checkConnection: Bool) -> AsyncThrowingStream<CBUUID, Error> {
+            AsyncThrowingStream { continuation in
+                continuation.yield(BleHrClient.HR_SERVICE)
+                continuation.finish()
+            }
+        }
+    }
+
+    private func makeOnDemandHrApi(clients: [BleGattClientBase]) -> (MockDynamicBleApiImpl, MockDynamicServiceClientUtils) {
+        let utils = MockDynamicServiceClientUtils(listener: MockCBDeviceListenerImpl())
+        utils.hrSession = MockMultiClientBleDeviceSession(clients: clients)
+        var options = PolarBleSdkOptions()
+        options.automaticallySubscribeToHrNotifications = false
+        return (MockDynamicBleApiImpl(serviceUtils: utils, options: options), utils)
+    }
+
+    private func heartRateFeatureState(_ api: PolarBleApiImpl, _ session: BleDeviceSession) -> PolarBleApiImpl.FeatureState? {
+        var state: PolarBleApiImpl.FeatureState?
+        _ = api.isHeartRateFeatureReady(session).sink { state = $0 }
+        return state
+    }
+
+    func test_startHrStreaming_clampsHr_whenOnDemandNotificationIsAbove255() async throws {
+        // Arrange
+        let transport = HrNotificationTransport()
+        let enabled = expectation(description: "HR notifications enabled")
+        transport.onWrite = { if $0 { enabled.fulfill() } }
+        let client = BleHrClient(gattServiceTransmitter: transport, automaticallySubscribeToHrNotifications: false)
+        let (api, _) = makeOnDemandHrApi(clients: [client])
+        let received = expectation(description: "HR sample delivered")
+        let consumer = Task { () -> UInt8? in
+            for try await data in api.startHrStreaming(deviceId) {
+                received.fulfill()
+                return data.first?.hr
+            }
+            return nil
+        }
+        await fulfillment(of: [enabled], timeout: 2)
+
+        // Act
+        client.processServiceData(BleHrClient.HR_MEASUREMENT, data: Data([0x01, 0x2C, 0x01]), err: 0) // 300 bpm, 16-bit
+        await fulfillment(of: [received], timeout: 2)
+
+        // Assert
+        let hr = try await consumer.value
+        XCTAssertEqual(hr, 255)
+    }
+
+    func test_startHrStreaming_failsWithServiceNotFound_whenOnDemandSessionHasNoHrClient() async {
+        // Arrange
+        let (api, _) = makeOnDemandHrApi(clients: [])
+
+        // Act & Assert
+        do {
+            for try await _ in api.startHrStreaming(deviceId) {}
+            XCTFail("Expected serviceNotFound")
+        } catch {
+            guard case PolarErrors.serviceNotFound = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
+    func test_startHrStreaming_fails_whenOnDemandHrClientIsNotReady() async {
+        // Arrange
+        let (api, utils) = makeOnDemandHrApi(clients: [])
+        utils.hrError = PolarErrors.notificationNotEnabled
+
+        // Act & Assert
+        do {
+            for try await _ in api.startHrStreaming(deviceId) {}
+            XCTFail("Expected notificationNotEnabled")
+        } catch {
+            guard case PolarErrors.notificationNotEnabled = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
+    func test_stopHrStreaming_failsWithDeviceError_whenOnDemandSessionHasNoHrClient() async {
+        // Arrange
+        let (api, _) = makeOnDemandHrApi(clients: [])
+
+        // Act & Assert
+        do {
+            try await api.stopHrStreaming(deviceId)
+            XCTFail("Expected deviceError")
+        } catch {
+            guard case PolarErrors.deviceError = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
+    func test_isHeartRateFeatureReady_returnsReady_whenOnDemandMeasurementCanNotify() {
+        // Arrange
+        let client = BleHrClient(gattServiceTransmitter: HrNotificationTransport(), automaticallySubscribeToHrNotifications: false)
+        client.processCharacteristicDiscovered(BleHrClient.HR_MEASUREMENT, properties: CBCharacteristicProperties.notify.rawValue)
+        client.setCharacteristicsDiscovered(true)
+        let (api, utils) = makeOnDemandHrApi(clients: [client])
+
+        // Act
+        let state = heartRateFeatureState(api, utils.hrSession!)
+
+        // Assert
+        XCTAssertEqual(state, .ready)
+    }
+
+    func test_isHeartRateFeatureReady_returnsNotReady_whenOnDemandCharacteristicsAreNotDiscovered() {
+        // Arrange
+        let client = BleHrClient(gattServiceTransmitter: HrNotificationTransport(), automaticallySubscribeToHrNotifications: false)
+        let (api, utils) = makeOnDemandHrApi(clients: [client])
+
+        // Act
+        let state = heartRateFeatureState(api, utils.hrSession!)
+
+        // Assert
+        XCTAssertEqual(state, .notReady)
+    }
+
+    func test_isHeartRateFeatureReady_returnsNotAvailable_whenOnDemandMeasurementCannotNotify() {
+        // Arrange
+        let client = BleHrClient(gattServiceTransmitter: HrNotificationTransport(), automaticallySubscribeToHrNotifications: false)
+        client.processCharacteristicDiscovered(BleHrClient.HR_MEASUREMENT, properties: CBCharacteristicProperties.read.rawValue)
+        client.setCharacteristicsDiscovered(true)
+        let (api, utils) = makeOnDemandHrApi(clients: [client])
+
+        // Act
+        let state = heartRateFeatureState(api, utils.hrSession!)
+
+        // Assert
+        XCTAssertEqual(state, .notAvailable)
+    }
+
+    func test_isHeartRateFeatureReady_returnsNotReady_whenAutomaticNotificationsAreNotEnabled() {
+        // Arrange
+        let client = BleHrClient(gattServiceTransmitter: HrNotificationTransport())
+        let session = MockMultiClientBleDeviceSession(clients: [client])
+        let api = MockDynamicBleApiImpl(serviceUtils: MockDynamicServiceClientUtils(listener: MockCBDeviceListenerImpl()))
+
+        // Act
+        let state = heartRateFeatureState(api, session)
+
+        // Assert
+        XCTAssertEqual(state, .notReady)
+    }
+
+    func test_stateChanged_deliversClampedAutomaticHr_whenHrServiceIsDiscovered() async {
+        // Arrange
+        let transport = HrNotificationTransport()
+        let client = ObservedHrClient(gattServiceTransmitter: transport, automaticallySubscribeToHrNotifications: true)
+        client.notifyDescriptorWritten(BleHrClient.HR_MEASUREMENT, enabled: true, err: 0)
+        let observed = expectation(description: "automatic HR observer started")
+        client.observed = observed
+        let recorder = HrValueRecorder()
+        let received = expectation(description: "automatic HR value delivered")
+        recorder.received = received
+        let api = MockDynamicBleApiImpl(serviceUtils: MockDynamicServiceClientUtils(listener: MockCBDeviceListenerImpl()))
+        api.deviceHrObserver = recorder
+
+        // Act
+        api.stateChanged(HrServiceSession(clients: [client]))
+        await fulfillment(of: [observed], timeout: 2)
+        client.processServiceData(BleHrClient.HR_MEASUREMENT, data: Data([0x01, 0x2C, 0x01]), err: 0) // 300 bpm, 16-bit
+
+        // Assert
+        await fulfillment(of: [received], timeout: 2)
+        XCTAssertEqual(recorder.hr, 255)
+        withExtendedLifetime((api, transport)) {}
+    }
+
+    private final class NearbySearchApi: PolarBleApiImpl {
+        var nearbySessions: [BleDeviceSession] = []
+
+        override func nearbyDeviceSessions() -> AnyPublisher<BleDeviceSession, Error> {
+            nearbySessions.publisher.setFailureType(to: Error.self).eraseToAnyPublisher()
+        }
+    }
+
+    func testSearchForDeviceVariantsFilterAndDeduplicateNearbyResults() async throws {
+        let api = NearbySearchApi(DispatchQueue(label: "com.polar.test.search"), features: [.feature_hr])
+        let h10 = BleDeviceSession(UUID())
+        h10.advertisementContent.processAdvertisementData(-36, advertisementData: [CBAdvertisementDataLocalNameKey: "Polar H10 ABCDEF01"])
+        let h9 = BleDeviceSession(UUID())
+        h9.advertisementContent.processAdvertisementData(-42, advertisementData: [CBAdvertisementDataLocalNameKey: "Polar H9 ABCDEF02"])
+        api.nearbySessions = [h10, h9, h10]
+
+        var all = [UUID]()
+        for try await device in api.searchForDevice() {
+            all.append(device.address)
+        }
+        XCTAssertEqual(all, [h10.address, h9.address])
+
+        var prefixMatches = [UUID]()
+        for try await device in api.searchForDevice(withRequiredDeviceNamePrefix: "polar h9") {
+            prefixMatches.append(device.address)
+        }
+        XCTAssertEqual(prefixMatches, [h9.address])
+
+        var nameMatches = [UUID]()
+        for try await device in api.searchForDevice(withNameContaining: "h10") {
+            nameMatches.append(device.address)
+        }
+        XCTAssertEqual(nameMatches, [h10.address])
+    }
+
     private final class StreamStopClient: MockBlePmdClient, @unchecked Sendable {
         var didStop: XCTestExpectation?
 
@@ -138,6 +433,68 @@ final class PolarBleApiImplTests: XCTestCase {
         h10MockClient = nil; h10MockSession = nil; h10Api = nil
         pfcMockClient = nil; pfcMockSession = nil; pfcApi = nil
         cancellables.removeAll()
+    }
+
+    func test_deleteStoredAutoSamples_removesUnreadableFilesAndContinuesThroughCutoff() async throws {
+        let folder = "/U/0/AUTOS/"
+        func samples(_ month: UInt32, _ day: UInt32) throws -> Data {
+            try Data_PbAutomaticSampleSessions.with {
+                $0.day = PbDate.with { $0.year = 2026; $0.month = month; $0.day = day }
+            }.serializedData()
+        }
+        let files = [
+            ("AUTOS000.BPB", Data([0x0A, 0x02, 0x08])),
+            ("AUTOS001.BPB", Data()),
+            ("AUTOS002.BPB", try samples(2, 30)),
+            ("AUTOS003.BPB", try samples(3, 1)),
+            ("AUTOS004.BPB", try samples(2, 28)),
+            ("UNRELATED.BPB", Data())
+        ]
+        let listing = try autoSampleDirectoryListing(files.map(\.0))
+        let payloads = Dictionary(uniqueKeysWithValues: files.map { (folder + $0.0, $0.1) })
+        v2MockClient.requestReturnValueClosure = { data in
+            let request = try Protocol_PbPFtpOperation(serializedBytes: data)
+            if request.command == .remove { return Data() }
+            if request.path == folder { return listing }
+            return try XCTUnwrap(payloads[request.path])
+        }
+
+        try await v2Api.deleteStoredDeviceData(deviceId, dataType: .AUTO_SAMPLE, until: makeDate(2026, 2, 28))
+
+        let requests = try v2MockClient.requestCalls.map { try Protocol_PbPFtpOperation(serializedBytes: $0) }
+        XCTAssertEqual(requests.filter { $0.command == .get }.map(\.path), [folder] + files.prefix(5).map { folder + $0.0 })
+        XCTAssertEqual(requests.filter { $0.command == .remove }.map(\.path), [0, 1, 2, 4].map { folder + "AUTOS00\($0).BPB" })
+    }
+
+    func test_deleteStoredAutoSamples_throwsOnFailedDownloadWithoutRemovingFiles() async throws {
+        let folder = "/U/0/AUTOS/"
+        let filename = "AUTOS000.BPB"
+        let listing = try autoSampleDirectoryListing([filename])
+        v2MockClient.requestReturnValueClosure = { data in
+            let request = try Protocol_PbPFtpOperation(serializedBytes: data)
+            if request.path == folder { return listing }
+            throw BlePsFtpException.operationTimeout
+        }
+
+        try await v2Api.deleteStoredDeviceData(deviceId, dataType: .AUTO_SAMPLE, until: nil)
+        XCTAssertTrue(v2MockClient.requestCalls.isEmpty)
+        do {
+            try await v2Api.deleteStoredDeviceData(deviceId, dataType: .AUTO_SAMPLE, until: makeDate(2026, 2, 28))
+            XCTFail("Expected the failed download to abort cleanup")
+        } catch PolarErrors.deviceError(_) {
+            // getFile maps transfer failures to a device error.
+        }
+        let requests = try v2MockClient.requestCalls.map { try Protocol_PbPFtpOperation(serializedBytes: $0) }
+        XCTAssertEqual(requests.map(\.path), [folder, folder + filename])
+        XCTAssertTrue(requests.allSatisfy { $0.command == .get })
+    }
+
+    private func autoSampleDirectoryListing(_ names: [String]) throws -> Data {
+        try Protocol_PbPFtpDirectory.with {
+            $0.entries = names.map { name in
+                Protocol_PbPFtpEntry.with { $0.name = name; $0.size = 10 }
+            }
+        }.serializedData()
     }
 
     func test_cleanupFirmwareUpdateSession_marksSyncIncompleteAndTerminates() async throws {
@@ -330,6 +687,20 @@ final class PolarBleApiImplTests: XCTestCase {
         session.state = .sessionOpenPark
         v2Api.stateChanged(session)
         return observer.disconnectInfo
+    }
+
+    // MARK: - Connection attempts exhausted classification
+
+    func test_disconnectInfo_reportsConnectionLostWithNone_whenRetryBudgetIsSpent() {
+        // Arrange
+        v2MockSession.connectionAttemptsExhausted = true
+
+        // Act
+        let info = disconnectInfo(for: v2MockSession)
+
+        // Assert
+        XCTAssertEqual(info?.reason, .connectionLost)
+        XCTAssertEqual(info?.recoveryAction, PolarBleRecoveryAction.none)
     }
 
     // MARK: - Device command disconnect classification
@@ -1291,6 +1662,71 @@ final class PolarBleApiImplTests: XCTestCase {
 
         // Assert
         XCTAssertEqual(h10MockClient.requestCalls.count, 1)
+    }
+
+    // MARK: - setSecurityMode
+
+    func test_setSecurityMode_sendsOpenAndSecureValues() throws {
+        pfcMockClient.commandReturnValue = .success(Pfc.PfcResponse(data: Data([0xF0, 16, 1])))
+        let api: PolarBleApi = pfcApi
+
+        try awaitVoidAsync { [self] in
+            try await api.setSecurityMode(identifier: deviceId, secure: false)
+            try await api.setSecurityMode(identifier: deviceId, secure: true)
+        }
+
+        XCTAssertEqual(pfcMockClient.commandCalls.map { $0.command }, [.pfcConfigureSecurityMode, .pfcConfigureSecurityMode])
+        XCTAssertEqual(pfcMockClient.commandCalls.map { $0.value }, [[0], [1]])
+    }
+
+    func test_setSecurityMode_explicitUnsupportedStatusThrowsOperationNotSupported() {
+        pfcMockClient.commandReturnValue = .success(Pfc.PfcResponse(data: Data([0xF0, 16, 2])))
+
+        let error = awaitErrorAsync { [self] in
+            try await pfcApi.setSecurityMode(identifier: deviceId, secure: true)
+        }
+
+        guard case .some(PolarErrors.operationNotSupported) = error else {
+            return XCTFail("Expected operationNotSupported, got \(String(describing: error))")
+        }
+    }
+
+    func test_setSecurityMode_reportsSpecificFailureReasonsAndRawStatuses() {
+        let invalidResponses: [([UInt8], PolarErrors.SecurityModeWriteFailure, UInt8?)] = [
+            ([0, 16, 2], .unexpectedResponseCode, nil),
+            ([0xF0, 14, 2], .unexpectedOpcode, nil),
+            ([0xF0, 16, 0], .unknownStatus, 0),
+            ([0xF0, 16, 3], .invalidParameter, 3),
+            ([0xF0, 16, 4], .operationFailed, 4),
+            ([0xF0, 16, 5], .notAllowed, 5),
+            ([0xF0, 16, 0xFE], .unknownStatus, 0xFE)
+        ]
+        for (bytes, expectedReason, expectedStatusCode) in invalidResponses {
+            pfcMockClient.commandReturnValue = .success(Pfc.PfcResponse(data: Data(bytes)))
+
+            let error = awaitErrorAsync { [self] in
+                try await pfcApi.setSecurityMode(identifier: deviceId, secure: true)
+            }
+
+            guard case let .some(PolarErrors.securityModeWriteFailed(reason, statusCode)) = error else {
+                XCTFail("Expected securityModeWriteFailed for response \(bytes), got \(String(describing: error))")
+                continue
+            }
+            XCTAssertEqual(reason, expectedReason, "Response: \(bytes)")
+            XCTAssertEqual(statusCode, expectedStatusCode, "Response: \(bytes)")
+        }
+    }
+
+    func test_setSecurityMode_propagatesTransportError() {
+        pfcMockClient.commandReturnValue = .failure(BleGattException.gattDisconnected)
+
+        let error = awaitErrorAsync { [self] in
+            try await pfcApi.setSecurityMode(identifier: deviceId, secure: true)
+        }
+
+        guard case .some(BleGattException.gattDisconnected) = error else {
+            return XCTFail("Expected gattDisconnected, got \(String(describing: error))")
+        }
     }
 
     // MARK: - setSensorInitiatedSecurityMode
@@ -3023,10 +3459,89 @@ final class PolarBleApiImplTests: XCTestCase {
            override func stopLoading() {}
        }
 
-       private func makeMockedFirmwareUpdateApi() -> FirmwareUpdateApi {
+       private func makeMockedFirmwareUpdateApi(baseURL: URL? = nil) -> FirmwareUpdateApi {
+           FirmwareUpdateApi(baseURL: baseURL, session: makeMockedFirmwareUpdateSession())
+       }
+
+       private func makeMockedFirmwareUpdateSession() -> URLSession {
            let configuration = URLSessionConfiguration.ephemeral
            configuration.protocolClasses = [FirmwareMockURLProtocol.self]
-           return FirmwareUpdateApi(session: URLSession(configuration: configuration))
+           return URLSession(configuration: configuration)
+       }
+
+       func test_checkFirmwareUpdate_sendsDeviceBpbMetadataAfterPacketLoss() throws {
+           let (api, utils) = makeDynamicApi()
+           let transport = MockPolarGattServiceTransmitter()
+           let ftp = MockBlePsFtpClient(gattServiceTransmitter: transport)
+           let metadata = Data_PbDeviceInfo.with {
+               $0.deviceVersion = .with { $0.major = 6; $0.minor = 2; $0.patch = 26 }
+               $0.hardwareCode = "007111787.01"
+           }
+           ftp.requestReturnValues = [
+               .failure(BlePsFtpException.responseError(errorCode: BlePsFtpUtility.PFTP_AIR_PACKET_LOST_ERROR)),
+               .success(try metadata.serializedData())
+           ]
+           utils.ftpSession = MockMultiClientBleDeviceSession(clients: [ftp])
+           FirmwareMockURLProtocol.responseHandler = { request in
+               let body = request.httpBody ?? request.httpBodyStream.map { self.readAll(from: $0) }
+               let payload = body.flatMap { try? JSONDecoder().decode(FirmwareUpdateRequest.self, from: $0) }
+               XCTAssertEqual(payload?.firmwareVersion, "6.2.26")
+               XCTAssertEqual(payload?.hardwareCode, "007111787.01")
+               let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+               return (response, Data(#"{"version":"6.2.101","fileUrl":"https://example.com/fw.zip"}"#.utf8))
+           }
+           defer { FirmwareMockURLProtocol.responseHandler = nil }
+
+           let statuses = try collectAllAsync(api.checkFirmwareUpdate(deviceId, fwApi: .init(session: makeMockedFirmwareUpdateSession())))
+
+           XCTAssertEqual(statuses.count, 1)
+           guard case .checkFwUpdateAvailable(let version, _) = try XCTUnwrap(statuses.first) else {
+               return XCTFail("Expected checkFwUpdateAvailable")
+           }
+           XCTAssertEqual(version, "6.2.101")
+       }
+
+       func test_checkFirmwareUpdate_doesNotContactBackendWithoutMetadata() throws {
+           let (api, utils) = makeDynamicApi()
+           let ftp = MockBlePsFtpClient(gattServiceTransmitter: MockPolarGattServiceTransmitter())
+           ftp.requestReturnValue = .success(Data())
+           utils.ftpSession = MockMultiClientBleDeviceSession(clients: [ftp])
+           FirmwareMockURLProtocol.responseHandler = { request in
+               XCTFail("Incomplete metadata must not be sent to the backend")
+               return (HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!, nil)
+           }
+           defer { FirmwareMockURLProtocol.responseHandler = nil }
+
+           let statuses = try collectAllAsync(api.checkFirmwareUpdate(deviceId, fwApi: .init(session: makeMockedFirmwareUpdateSession())))
+
+           XCTAssertEqual(statuses.count, 1)
+           guard case .checkFwUpdateFailed(let details) = try XCTUnwrap(statuses.first) else {
+               return XCTFail("Expected checkFwUpdateFailed")
+           }
+           XCTAssertEqual(details, "Failed to read device firmware info")
+       }
+
+       func test_checkFirmwareUpdate_reportsHttp400AndFinishes() throws {
+           let (api, utils) = makeDynamicApi()
+           let ftp = MockBlePsFtpClient(gattServiceTransmitter: MockPolarGattServiceTransmitter())
+           let metadata = Data_PbDeviceInfo.with {
+               $0.deviceVersion = .with { $0.major = 6; $0.minor = 2; $0.patch = 26 }
+               $0.hardwareCode = "007111787.01"
+           }
+           ftp.requestReturnValue = .success(try metadata.serializedData())
+           utils.ftpSession = MockMultiClientBleDeviceSession(clients: [ftp])
+           FirmwareMockURLProtocol.responseHandler = { request in
+               (HTTPURLResponse(url: request.url!, statusCode: 400, httpVersion: nil, headerFields: nil)!, nil)
+           }
+           defer { FirmwareMockURLProtocol.responseHandler = nil }
+
+           let statuses = try collectAllAsync(api.checkFirmwareUpdate(deviceId, fwApi: .init(session: makeMockedFirmwareUpdateSession())))
+
+           XCTAssertEqual(statuses.count, 1)
+           guard case .checkFwUpdateFailed(let details) = try XCTUnwrap(statuses.first) else {
+               return XCTFail("Expected checkFwUpdateFailed")
+           }
+           XCTAssertTrue(details.contains("HTTP 400"))
        }
 
        private func checkFirmwareUpdate(
@@ -3043,6 +3558,61 @@ final class PolarBleApiImplTests: XCTestCase {
            }
            wait(for: [exp], timeout: timeout)
            return try XCTUnwrap(result).get()
+       }
+
+       func testFirmwareUpdateRejectsInvalidCustomBaseURLs() {
+           let api = PolarBleApiImpl(.main, features: [.feature_polar_firmware_update])
+           let deviceID = "ABCDEF01"
+           func assertInvalidArgument(_ error: Error) {
+               guard case PolarErrors.invalidArgument = error else { return XCTFail("Unexpected error: \(error)") }
+           }
+           for invalid in ["", "not a URL", "http://fma.example.com", "https:///staging", "https://user@fma.example.com", "https://fma.example.com/?", "https://fma.example.com/#"] {
+               XCTAssertThrowsError(try api.checkFirmwareUpdate(deviceID, fmaBaseURL: invalid), invalid, assertInvalidArgument)
+               XCTAssertThrowsError(try api.updateFirmware(deviceID, fmaBaseURL: invalid), invalid, assertInvalidArgument)
+           }
+       }
+
+       func testFirmwareUpdateCheckRoutesToProductionAndCustomPrefix() throws {
+           let prefix = try FirmwareUpdateApi.validatedBaseURL("https://fma.example.com/staging")
+           defer { FirmwareMockURLProtocol.responseHandler = nil }
+           let production = "https://firmware-management.polar.com/"
+           let cases: [(URL?, String)] = [(nil, production), (prefix, "https://fma.example.com/staging/"), (nil, production)]
+           for (base, expected) in cases {
+               FirmwareMockURLProtocol.responseHandler = { request in
+                   XCTAssertEqual(request.httpMethod, "POST")
+                   XCTAssertEqual(request.url?.absoluteString, expected + "api/v1/firmware-update/check")
+                   return (HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!, nil)
+               }
+               XCTAssertEqual(try checkFirmwareUpdate(makeMockedFirmwareUpdateApi(baseURL: base)).statusCode, 204)
+           }
+       }
+
+       func testFirmwareUpdateHttpFailureFinishesCheck() {
+           FirmwareMockURLProtocol.responseHandler = { request in
+               (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+           }
+           defer { FirmwareMockURLProtocol.responseHandler = nil }
+           XCTAssertThrowsError(try checkFirmwareUpdate(makeMockedFirmwareUpdateApi())) { error in
+               guard case FirmwareUpdateApi.Failure.httpError(statusCode: 404) = error else { return XCTFail("Unexpected error: \(error)") }
+           }
+       }
+
+       func testFirmwarePackageRoutingKeepsAbsoluteUrlsIndependentOfBaseUrl() async throws {
+           let base = try FirmwareUpdateApi.validatedBaseURL("https://fma.example.com/staging")
+           let api = makeMockedFirmwareUpdateApi(baseURL: base)
+           defer { FirmwareMockURLProtocol.responseHandler = nil }
+           for (input, discovery, expected) in [
+               ("packages/fw.zip", true, "https://fma.example.com/staging/packages/fw.zip"),
+               ("https://cdn.example.com/fw.zip", true, "https://cdn.example.com/fw.zip"),
+               ("https://cdn.example.com/fw.zip", false, "https://cdn.example.com/fw.zip")
+           ] {
+               FirmwareMockURLProtocol.responseHandler = { request in
+                   XCTAssertEqual(request.url?.absoluteString, expected)
+                   return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data([1]))
+               }
+               let data = try await api.getFirmwareUpdatePackage(url: input, resolveAgainstBaseURL: discovery)
+               XCTAssertEqual(data, Data([1]))
+           }
        }
 
        func test_checkFirmwareUpdate_mandatoryTrue_whenHardwareCodeMatches() throws {

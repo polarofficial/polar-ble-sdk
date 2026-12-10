@@ -64,6 +64,36 @@ class ChannelUtilsTests {
     }
 
     @Test
+    fun `postError preserves observer added during cancellation`() {
+        val observers = AtomicSet<Channel<Int>>()
+        val old = Channel<Int>()
+        val replacement = Channel<Int>(1)
+        observers.add(old)
+        old.invokeOnClose { observers.add(replacement) }
+
+        ChannelUtils.postError(observers, IllegalStateException("old stream failed"))
+
+        assertTrue(observers.contains(replacement))
+        assertTrue(replacement.trySend(42).isSuccess)
+        assertEquals(42, replacement.tryReceive().getOrNull())
+    }
+
+    @Test
+    fun `complete preserves observer added during close`() {
+        val observers = AtomicSet<Channel<Int>>()
+        val old = Channel<Int>()
+        val replacement = Channel<Int>(1)
+        observers.add(old)
+        old.invokeOnClose { observers.add(replacement) }
+
+        ChannelUtils.complete(observers)
+
+        assertTrue(observers.contains(replacement))
+        assertTrue(replacement.trySend(42).isSuccess)
+        assertEquals(42, replacement.tryReceive().getOrNull())
+    }
+
+    @Test
     fun emitNext_emitsToAllItemsInSet() {
         val observers = AtomicSet<Int>()
         observers.add(1)

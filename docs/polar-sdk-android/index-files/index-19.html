@@ -353,7 +353,7 @@ var pathtoroot = "../";
                 
 
             </dt>
-            <dd>Produces: onNext:      When a advertisement has been detected &lt;BR&gt;&lt;/BR&gt; onError:     if scan start fails propagates BleStartScanError with error code &lt;BR&gt;&lt;/BR&gt; onCompleted: Non produced &lt;BR&gt;&lt;/BR&gt;</dd>
+            <dd>Scans for live BLE advertisements, optionally emitting known sessions before scan results.</dd>
 
         
             <dt>
@@ -366,7 +366,7 @@ var pathtoroot = "../";
                 
 
             </dt>
-            <dd>Produces: onNext:      When a advertisement has been detected &lt;BR&gt;&lt;/BR&gt; onError:     if scan start fails propagates BleStartScanError with error code &lt;BR&gt;&lt;/BR&gt; onCompleted: Non produced &lt;BR&gt;&lt;/BR&gt;</dd>
+            <dd>Scans for live BLE advertisements, optionally emitting known sessions before scan results.</dd>
 
         
             <dt>
@@ -379,7 +379,7 @@ var pathtoroot = "../";
                 
 
             </dt>
-            <dd>Starts searching for BLE devices when subscribed.</dd>
+            <dd>Starts searching for BLE devices when collected and waits if Bluetooth is off.</dd>
 
         
             <dt>
@@ -392,7 +392,7 @@ var pathtoroot = "../";
                 
 
             </dt>
-            <dd>Starts searching for BLE devices when subscribed.</dd>
+            <dd>Starts searching for BLE devices when collected and waits if Bluetooth is off.</dd>
 
         
             <dt>
@@ -1218,6 +1218,19 @@ var pathtoroot = "../";
                 
                 <span class="memberNameLink">
                 
+                    <a href="../com/polar/sdk/api/PolarBleSdkOptions.html#setAutomaticallySubscribeToHrNotifications(java.lang.Boolean)">setAutomaticallySubscribeToHrNotifications(java.lang.Boolean)</a>
+                
+                </span> - function in com.polar.sdk.api.<a href=../com/polar/sdk/api/PolarBleSdkOptions.html>PolarBleSdkOptions</a>
+                
+
+            </dt>
+            <dd>Whether the SDK automatically subscribes to heart rate notifications on connection.</dd>
+
+        
+            <dt>
+                
+                <span class="memberNameLink">
+                
                     <a href="../com/polar/sdk/api/PolarBleApi.html#setAutomaticOHRMeasurementEnabled(java.lang.String,java.lang.Boolean)">setAutomaticOHRMeasurementEnabled(java.lang.String,java.lang.Boolean)</a>
                 
                 </span> - function in com.polar.sdk.api.<a href=../com/polar/sdk/api/PolarBleApi.html>PolarBleApi</a>
@@ -1401,6 +1414,19 @@ var pathtoroot = "../";
                 <span class="memberNameLink">
                 
                     <a href="../com/polar/androidcommunications/enpoints/ble/bluedroid/host/BDDeviceSessionImpl.html#setCharacteristicNotify(java.util.UUID,java.util.UUID,java.lang.Boolean)">setCharacteristicNotify(java.util.UUID,java.util.UUID,java.lang.Boolean)</a>
+                
+                </span> - function in com.polar.androidcommunications.enpoints.ble.bluedroid.host.<a href=../com/polar/androidcommunications/enpoints/ble/bluedroid/host/BDDeviceSessionImpl.html>BDDeviceSessionImpl</a>
+                
+
+            </dt>
+            <dd>&nbsp;</dd>
+
+        
+            <dt>
+                
+                <span class="memberNameLink">
+                
+                    <a href="../com/polar/androidcommunications/enpoints/ble/bluedroid/host/BDDeviceSessionImpl.html#setCharacteristicNotify(java.util.UUID,java.util.UUID,java.lang.Boolean,java.lang.Long,kotlinx.coroutines.Job,kotlin.jvm.functions.Function0)">setCharacteristicNotify(java.util.UUID,java.util.UUID,java.lang.Boolean,java.lang.Long,kotlinx.coroutines.Job,kotlin.jvm.functions.Function0)</a>
                 
                 </span> - function in com.polar.androidcommunications.enpoints.ble.bluedroid.host.<a href=../com/polar/androidcommunications/enpoints/ble/bluedroid/host/BDDeviceSessionImpl.html>BDDeviceSessionImpl</a>
                 
@@ -2486,6 +2512,19 @@ var pathtoroot = "../";
 
             </dt>
             <dd>&nbsp;</dd>
+
+        
+            <dt>
+                
+                <span class="memberNameLink">
+                
+                    <a href="../com/polar/sdk/api/PolarBleApi.html#setSecurityMode(java.lang.String,java.lang.Boolean)">setSecurityMode(java.lang.String,java.lang.Boolean)</a>
+                
+                </span> - function in com.polar.sdk.api.<a href=../com/polar/sdk/api/PolarBleApi.html>PolarBleApi</a>
+                
+
+            </dt>
+            <dd>Set the security mode on a connected device that supports configuring it.</dd>
 
         
             <dt>

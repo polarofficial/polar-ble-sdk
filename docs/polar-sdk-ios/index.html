@@ -16,7 +16,7 @@
     <a title="PolarBleSdk  Reference"></a>
     <header>
       <div class="content-wrapper">
-        <p><a href="index.html">PolarBleSdk 9.0.0 Docs</a> (43% documented)</p>
+        <p><a href="index.html">PolarBleSdk 9.1.0 Docs</a> (45% documented)</p>
         <p class="header-right"><a href="https://github.com/polarofficial/polar-ble-sdk"><img src="img/gh.png" alt="GitHub"/>View on GitHub</a></p>
         <div class="header-right">
           <form role="search" action="search.json">
@@ -129,6 +129,9 @@
                 <a href="Global%20Variables.html#/s:11PolarBleSdk25DEVICE_SETTINGS_FILE_PATHSSvp">DEVICE_SETTINGS_FILE_PATH</a>
               </li>
               <li class="nav-group-task">
+                <a href="Global%20Variables.html#/s:11PolarBleSdk21POLAR_ALARM_MAX_COUNTSivp">POLAR_ALARM_MAX_COUNT</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="Global%20Variables.html#/s:11PolarBleSdk25SENSOR_SETTINGS_FILE_PATHSSvp">SENSOR_SETTINGS_FILE_PATH</a>
               </li>
               <li class="nav-group-task">
@@ -161,6 +164,12 @@
                 <a href="Enums/PolarActivityDataType.html">PolarActivityDataType</a>
               </li>
               <li class="nav-group-task">
+                <a href="Enums/PolarAlarmRepeat.html">PolarAlarmRepeat</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="Enums/PolarAlarmWeekday.html">PolarAlarmWeekday</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="Enums/PolarBleDeviceCommand.html">PolarBleDeviceCommand</a>
               </li>
               <li class="nav-group-task">
@@ -191,6 +200,9 @@
                 <a href="Enums/PolarErrors.html">PolarErrors</a>
               </li>
               <li class="nav-group-task">
+                <a href="Enums/PolarErrors/SecurityModeWriteFailure.html">– SecurityModeWriteFailure</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="Enums/PolarExerciseDataTypes.html">PolarExerciseDataTypes</a>
               </li>
               <li class="nav-group-task">
@@ -216,6 +228,9 @@
               </li>
               <li class="nav-group-task">
                 <a href="Enums/PolarReadinessForSpeedAndStrengthTraining.html">PolarReadinessForSpeedAndStrengthTraining</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="Enums/PolarSleepFetchResult.html">PolarSleepFetchResult</a>
               </li>
               <li class="nav-group-task">
                 <a href="Enums/PolarSleepRecordingStatus.html">PolarSleepRecordingStatus</a>
@@ -253,6 +268,9 @@
             <ul class="nav-group-tasks">
               <li class="nav-group-task">
                 <a href="Protocols/PolarActivityApi.html">PolarActivityApi</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="Protocols/PolarAlarmApi.html">PolarAlarmApi</a>
               </li>
               <li class="nav-group-task">
                 <a href="Protocols/PolarBleApi.html">PolarBleApi</a>
@@ -395,7 +413,16 @@
                 <a href="Structs.html#/s:11PolarBleSdk0A19ActivityGoalSummaryV">PolarActivityGoalSummary</a>
               </li>
               <li class="nav-group-task">
+                <a href="Structs/PolarAlarm.html">PolarAlarm</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="Structs/PolarAlarmConfig.html">PolarAlarmConfig</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="Structs/PolarBleDisconnectInfo.html">PolarBleDisconnectInfo</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="Structs/PolarBleSdkOptions.html">PolarBleSdkOptions</a>
               </li>
               <li class="nav-group-task">
                 <a href="Structs/PolarCaloriesData.html">PolarCaloriesData</a>
@@ -425,7 +452,7 @@
                 <a href="Structs/PolarDeviceRestApiServiceDescription.html">PolarDeviceRestApiServiceDescription</a>
               </li>
               <li class="nav-group-task">
-                <a href="Structs.html#/s:11PolarBleSdk0A21DeviceRestApiServicesV">PolarDeviceRestApiServices</a>
+                <a href="Structs/PolarDeviceRestApiServices.html">PolarDeviceRestApiServices</a>
               </li>
               <li class="nav-group-task">
                 <a href="Structs/PolarDiskSpaceData.html">PolarDiskSpaceData</a>
@@ -666,6 +693,33 @@
 </code></li>
 </ul></li>
 </ul>
+<h3 id='on-demand-heart-rate-notifications' class='heading'>On-demand heart rate notifications</h3>
+
+<p>The SDK subscribes to heart rate notifications on connection by default. To request them
+only while heart rate streams are active:</p>
+<pre class="highlight swift"><code><span class="k">var</span> <span class="nv">options</span> <span class="o">=</span> <span class="kt">PolarBleSdkOptions</span><span class="p">()</span>
+<span class="n">options</span><span class="o">.</span><span class="n">automaticallySubscribeToHrNotifications</span> <span class="o">=</span> <span class="kc">false</span>
+<span class="k">let</span> <span class="nv">api</span> <span class="o">=</span> <span class="kt">PolarBleApiDefaultImpl</span><span class="o">.</span><span class="nf">polarImplementation</span><span class="p">(</span>
+    <span class="kt">DispatchQueue</span><span class="o">.</span><span class="n">main</span><span class="p">,</span> <span class="nv">features</span><span class="p">:</span> <span class="p">[</span><span class="o">.</span><span class="n">feature_hr</span><span class="p">],</span> <span class="nv">options</span><span class="p">:</span> <span class="n">options</span>
+<span class="p">)</span>
+</code></pre>
+
+<p>In this mode, the automatic heart rate observer callback is not delivered. The first
+<code>startHrStreaming</code> consumer enables notifications; they are disabled when the last
+consumer ends. <code>stopHrStreaming</code> stops all heart rate streams for that device and
+waits for the disable request. Notification errors are reported to the stream or stop
+call.</p>
+
+<p>If a notification request times out, further HR notification requests fail until the
+pending callback arrives or the device disconnects. The SDK cannot cancel the
+underlying CoreBluetooth request safely; reconnect if the callback never arrives.</p>
+
+<p>Disabling notifications may reduce background processing and battery use. While HR
+notifications are disabled, they cannot wake an app using the Bluetooth background
+mode. Other notifications, connection events and system events can still wake the app.
+The actual battery effect depends on the device and app. After each service discovery,
+the SDK disables a restored HR subscription when no stream is active, and enables it
+again when a stream is active. An error does not confirm that notifications are off.</p>
 <h2 id='debugging' class='heading'>Debugging</h2>
 
 <p>To debug the iOS communications or Polar BLE SDK target follow the steps provided below:</p>
@@ -685,7 +739,7 @@ repository_url&gt;.</li>
           </section>
         </section>
         <section id="footer">
-          <p>&copy; 2026 <a class="link" href="" target="_blank" rel="external noopener">Polar Electro Oy</a>. All rights reserved. (Last updated: 2026-11-26)</p>
+          <p>&copy; 2026 <a class="link" href="" target="_blank" rel="external noopener">Polar Electro Oy</a>. All rights reserved. (Last updated: 2026-12-10)</p>
           <p>Generated by <a class="link" href="https://github.com/realm/jazzy" target="_blank" rel="external noopener">jazzy ♪♫ v0.15.3</a>, a <a class="link" href="https://realm.io" target="_blank" rel="external noopener">Realm</a> project.</p>
         </section>
       </article>

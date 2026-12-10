@@ -43,7 +43,8 @@ class BlePfcClient(txInterface: BleGattTxInterface) : BleGattBase(txInterface, P
         PFC_REQUEST_ANT_PLUS_SETTING(11),
         PFC_REQUEST_SECURITY_MODE(12),
         PFC_CONFIGURE_SENSOR_INITIATED_SECURITY_MODE(14),
-        PFC_REQUEST_SENSOR_INITIATED_SECURITY_MODE(15)
+        PFC_REQUEST_SENSOR_INITIATED_SECURITY_MODE(15),
+        PFC_CONFIGURE_SECURITY_MODE(16)
     }
 
     class PfcResponse {
@@ -208,6 +209,7 @@ class BlePfcClient(txInterface: BleGattTxInterface) : BleGattBase(txInterface, P
                     PfcMessage.PFC_CONFIGURE_WHISPER_MODE,
                     PfcMessage.PFC_CONFIGURE_BROADCAST,
                     PfcMessage.PFC_CONFIGURE_5KHZ,
+                    PfcMessage.PFC_CONFIGURE_SECURITY_MODE,
                     PfcMessage.PFC_CONFIGURE_SENSOR_INITIATED_SECURITY_MODE -> {
                         requireNotNull(params) { "params required for configure command $command" }
                         val bb = ByteBuffer.allocate(1 + params.size)

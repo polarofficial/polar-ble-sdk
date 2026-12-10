@@ -17,7 +17,7 @@
     <a title="PolarBleApi Protocol Reference"></a>
     <header>
       <div class="content-wrapper">
-        <p><a href="../index.html">PolarBleSdk 9.0.0 Docs</a> (43% documented)</p>
+        <p><a href="../index.html">PolarBleSdk 9.1.0 Docs</a> (45% documented)</p>
         <p class="header-right"><a href="https://github.com/polarofficial/polar-ble-sdk"><img src="../img/gh.png" alt="GitHub"/>View on GitHub</a></p>
         <div class="header-right">
           <form role="search" action="../search.json">
@@ -134,6 +134,9 @@
                 <a href="../Global%20Variables.html#/s:11PolarBleSdk25DEVICE_SETTINGS_FILE_PATHSSvp">DEVICE_SETTINGS_FILE_PATH</a>
               </li>
               <li class="nav-group-task">
+                <a href="../Global%20Variables.html#/s:11PolarBleSdk21POLAR_ALARM_MAX_COUNTSivp">POLAR_ALARM_MAX_COUNT</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="../Global%20Variables.html#/s:11PolarBleSdk25SENSOR_SETTINGS_FILE_PATHSSvp">SENSOR_SETTINGS_FILE_PATH</a>
               </li>
               <li class="nav-group-task">
@@ -166,6 +169,12 @@
                 <a href="../Enums/PolarActivityDataType.html">PolarActivityDataType</a>
               </li>
               <li class="nav-group-task">
+                <a href="../Enums/PolarAlarmRepeat.html">PolarAlarmRepeat</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Enums/PolarAlarmWeekday.html">PolarAlarmWeekday</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="../Enums/PolarBleDeviceCommand.html">PolarBleDeviceCommand</a>
               </li>
               <li class="nav-group-task">
@@ -196,6 +205,9 @@
                 <a href="../Enums/PolarErrors.html">PolarErrors</a>
               </li>
               <li class="nav-group-task">
+                <a href="../Enums/PolarErrors/SecurityModeWriteFailure.html">– SecurityModeWriteFailure</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="../Enums/PolarExerciseDataTypes.html">PolarExerciseDataTypes</a>
               </li>
               <li class="nav-group-task">
@@ -221,6 +233,9 @@
               </li>
               <li class="nav-group-task">
                 <a href="../Enums/PolarReadinessForSpeedAndStrengthTraining.html">PolarReadinessForSpeedAndStrengthTraining</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Enums/PolarSleepFetchResult.html">PolarSleepFetchResult</a>
               </li>
               <li class="nav-group-task">
                 <a href="../Enums/PolarSleepRecordingStatus.html">PolarSleepRecordingStatus</a>
@@ -258,6 +273,9 @@
             <ul class="nav-group-tasks">
               <li class="nav-group-task">
                 <a href="../Protocols/PolarActivityApi.html">PolarActivityApi</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Protocols/PolarAlarmApi.html">PolarAlarmApi</a>
               </li>
               <li class="nav-group-task">
                 <a href="../Protocols/PolarBleApi.html">PolarBleApi</a>
@@ -400,7 +418,16 @@
                 <a href="../Structs.html#/s:11PolarBleSdk0A19ActivityGoalSummaryV">PolarActivityGoalSummary</a>
               </li>
               <li class="nav-group-task">
+                <a href="../Structs/PolarAlarm.html">PolarAlarm</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Structs/PolarAlarmConfig.html">PolarAlarmConfig</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="../Structs/PolarBleDisconnectInfo.html">PolarBleDisconnectInfo</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Structs/PolarBleSdkOptions.html">PolarBleSdkOptions</a>
               </li>
               <li class="nav-group-task">
                 <a href="../Structs/PolarCaloriesData.html">PolarCaloriesData</a>
@@ -430,7 +457,7 @@
                 <a href="../Structs/PolarDeviceRestApiServiceDescription.html">PolarDeviceRestApiServiceDescription</a>
               </li>
               <li class="nav-group-task">
-                <a href="../Structs.html#/s:11PolarBleSdk0A21DeviceRestApiServicesV">PolarDeviceRestApiServices</a>
+                <a href="../Structs/PolarDeviceRestApiServices.html">PolarDeviceRestApiServices</a>
               </li>
               <li class="nav-group-task">
                 <a href="../Structs/PolarDiskSpaceData.html">PolarDiskSpaceData</a>
@@ -580,7 +607,7 @@
               <div class="declaration">
                 <div class="language">
                   
-                  <pre class="highlight swift"><code><span class="kd">public</span> <span class="kd">protocol</span> <span class="kt">PolarBleApi</span> <span class="p">:</span> <span class="kt"><a href="../Protocols/PolarActivityApi.html">PolarActivityApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarBleLowLevelApi.html">PolarBleLowLevelApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarDerivedMeasurementApi.html">PolarDerivedMeasurementApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarDeviceTelemetryApi.html">PolarDeviceTelemetryApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarDeviceToHostNotificationsApi.html">PolarDeviceToHostNotificationsApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarFirmwareUpdateApi.html">PolarFirmwareUpdateApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarH10OfflineExerciseApi.html">PolarH10OfflineExerciseApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarLoggingApi.html">PolarLoggingApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarOfflineExerciseV2Api.html">PolarOfflineExerciseV2Api</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarOfflineRecordingApi.html">PolarOfflineRecordingApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarOnlineStreamingApi.html">PolarOnlineStreamingApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarRestServiceApi.html">PolarRestServiceApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarSdkModeApi.html">PolarSdkModeApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarSleepApi.html">PolarSleepApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarTemperatureApi.html">PolarTemperatureApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarTestApi.html">PolarTestApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarTrainingSessionApi.html">PolarTrainingSessionApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarWatchFaceApi.html">PolarWatchFaceApi</a></span></code></pre>
+                  <pre class="highlight swift"><code><span class="kd">public</span> <span class="kd">protocol</span> <span class="kt">PolarBleApi</span> <span class="p">:</span> <span class="kt"><a href="../Protocols/PolarActivityApi.html">PolarActivityApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarAlarmApi.html">PolarAlarmApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarBleLowLevelApi.html">PolarBleLowLevelApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarDerivedMeasurementApi.html">PolarDerivedMeasurementApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarDeviceTelemetryApi.html">PolarDeviceTelemetryApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarDeviceToHostNotificationsApi.html">PolarDeviceToHostNotificationsApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarFirmwareUpdateApi.html">PolarFirmwareUpdateApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarH10OfflineExerciseApi.html">PolarH10OfflineExerciseApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarLoggingApi.html">PolarLoggingApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarOfflineExerciseV2Api.html">PolarOfflineExerciseV2Api</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarOfflineRecordingApi.html">PolarOfflineRecordingApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarOnlineStreamingApi.html">PolarOnlineStreamingApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarRestServiceApi.html">PolarRestServiceApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarSdkModeApi.html">PolarSdkModeApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarSleepApi.html">PolarSleepApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarTemperatureApi.html">PolarTemperatureApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarTestApi.html">PolarTestApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarTrainingSessionApi.html">PolarTrainingSessionApi</a></span><span class="p">,</span> <span class="kt"><a href="../Protocols/PolarWatchFaceApi.html">PolarWatchFaceApi</a></span></code></pre>
 
                 </div>
               </div>
@@ -770,6 +797,9 @@ invoked when a connection is established.</p>
                       <div class="pointer"></div>
                       <div class="abstract">
                         <p>Request a connection to a Polar device. Invokes <code>PolarBleApiObservers</code> polarDeviceConnected.</p>
+
+<p>If the device is connected already, for example when the system restored the connection after the app restarted,
+<code>connectToDevice</code> sends the <code>deviceConnected</code> and device feature readiness callbacks again.</p>
 <div class="aside aside-requires">
     <p class="aside-title">Requires</p>
     Requires SDK feature(s): None (core API).
@@ -880,6 +910,10 @@ invoked when a connection is established.</p>
                       <div class="pointer"></div>
                       <div class="abstract">
                         <p>Start searching for Polar device(s).</p>
+
+<p>On iOS, the search reports devices connected to the SDK, matching devices connected
+at the system level, and devices that advertise during the search.
+A disconnected device is not reported based on a cached entry alone.</p>
 <div class="aside aside-requires">
     <p class="aside-title">Requires</p>
     Requires SDK feature(s): None (core API).
@@ -916,6 +950,10 @@ invoked when a connection is established.</p>
                       <div class="pointer"></div>
                       <div class="abstract">
                         <p>Start searching for compatible device(s) with a given device name prefix.</p>
+
+<p>On iOS, the search reports devices connected to the SDK, matching devices connected
+at the system level, and devices that advertise during the search.
+A disconnected device is not reported based on a cached entry alone.</p>
 <div class="aside aside-requires">
     <p class="aside-title">Requires</p>
     Requires SDK feature(s): None (core API).
@@ -971,7 +1009,11 @@ invoked when a connection is established.</p>
                     <section class="section">
                       <div class="pointer"></div>
                       <div class="abstract">
-                        <p>Start searching for compatible device(s) with a given device name prefix.</p>
+                        <p>Start searching for compatible device(s) with a name that contains the given text.</p>
+
+<p>On iOS, the search reports devices connected to the SDK, matching devices connected
+at the system level, and devices that advertise during the search.
+A disconnected device is not reported based on a cached entry alone.</p>
 <div class="aside aside-requires">
     <p class="aside-title">Requires</p>
     Requires SDK feature(s): None (core API).
@@ -999,7 +1041,7 @@ invoked when a connection is established.</p>
                               </td>
                               <td>
                                 <div>
-                                  <p>Returned devices are filtered based on the given device name prefix. Pass <code>nil</code> to return all devices. Default: <code>&quot;Polar&quot;</code></p>
+                                  <p>Pass <code>nil</code> to skip name filtering. Default: <code>&quot;Polar&quot;</code>.</p>
                                 </div>
                               </td>
                             </tr>
@@ -2337,7 +2379,9 @@ even hundreds of days in hibernate.</p>
                     <section class="section">
                       <div class="pointer"></div>
                       <div class="abstract">
-                        <p>Delete data [PolarStoredDataType] from a device.</p>
+                        <p>Delete data [PolarStoredDataType] from a device.
+For <code>.AUTO_SAMPLE</code>, a non-nil cutoff also removes successfully downloaded files that cannot
+be decoded or have no valid date. A nil cutoff leaves <code>.AUTO_SAMPLE</code> files unchanged.</p>
 <div class="aside aside-requires">
     <p class="aside-title">Requires</p>
     Requires SDK feature(s): <code><a href="../Enums/PolarBleSdkFeature.html#/s:11PolarBleSdk0abC7FeatureO28feature_polar_device_controlyA2CmF">PolarBleSdkFeature.feature_polar_device_control</a></code>
@@ -3003,6 +3047,78 @@ Gets the current timezone from the device and sets DST value based on that.</p>
                               <td>
                                 <div>
                                   <p>Boolean flag to enable or disable multi BLE connection mode</p>
+                                </div>
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+                  </div>
+                </li>
+                <li class="item">
+                  <div>
+                    <code>
+                    <a name="/s:11PolarBleSdk0aB3ApiP15setSecurityMode10identifier6secureySS_SbtYaKF"></a>
+                    <a name="//apple_ref/swift/Method/setSecurityMode(identifier:secure:)" class="dashAnchor"></a>
+                    <a class="token" href="#/s:11PolarBleSdk0aB3ApiP15setSecurityMode10identifier6secureySS_SbtYaKF">setSecurityMode(identifier:<wbr>secure:<wbr>)</a>
+                    </code>
+                      <span class="declaration-note">
+                        Asynchronous
+                      </span>
+                  </div>
+                  <div class="height-container">
+                    <div class="pointer-container"></div>
+                    <section class="section">
+                      <div class="pointer"></div>
+                      <div class="abstract">
+                        <p>Set the device security mode on a supported, connected device.</p>
+<div class="aside aside-requires">
+    <p class="aside-title">Requires</p>
+    Requires SDK feature(s): <code><a href="../Enums/PolarBleSdkFeature.html#/s:11PolarBleSdk0abC7FeatureO44feature_polar_features_configuration_serviceyA2CmF">PolarBleSdkFeature.feature_polar_features_configuration_service</a></code>
+
+</div><div class="aside aside-throws">
+    <p class="aside-title">Throws</p>
+    <code><a href="../Enums/PolarErrors.html#/s:11PolarBleSdk0A6ErrorsO21operationNotSupportedyA2CmF">PolarErrors.operationNotSupported</a></code> if the device explicitly reports that the command
+is unsupported, or <code>PolarErrors.securityModeWriteFailed</code> for a mismatched response or any other
+device rejection. Connection and transport errors propagate unchanged.
+
+</div>
+
+                      </div>
+                      <div class="declaration">
+                        <h4>Declaration</h4>
+                        <div class="language">
+                          <p class="aside-title">Swift</p>
+                          <pre class="highlight swift"><code><span class="kd">func</span> <span class="nf">setSecurityMode</span><span class="p">(</span><span class="nv">identifier</span><span class="p">:</span> <span class="kt">String</span><span class="p">,</span> <span class="nv">secure</span><span class="p">:</span> <span class="kt">Bool</span><span class="p">)</span> <span class="k">async</span> <span class="k">throws</span></code></pre>
+
+                        </div>
+                      </div>
+                      <div>
+                        <h4>Parameters</h4>
+                        <table class="graybox">
+                          <tbody>
+                            <tr>
+                              <td>
+                                <code>
+                                <em>identifier</em>
+                                </code>
+                              </td>
+                              <td>
+                                <div>
+                                  <p>Polar device id or UUID</p>
+                                </div>
+                              </td>
+                            </tr>
+                            <tr>
+                              <td>
+                                <code>
+                                <em>secure</em>
+                                </code>
+                              </td>
+                              <td>
+                                <div>
+                                  <p><code>true</code> for Secure mode, <code>false</code> for Open mode.</p>
                                 </div>
                               </td>
                             </tr>
@@ -3750,7 +3866,7 @@ Will return -1 if battery battery charging percentage level is not available.</p
           </section>
         </section>
         <section id="footer">
-          <p>&copy; 2026 <a class="link" href="" target="_blank" rel="external noopener">Polar Electro Oy</a>. All rights reserved. (Last updated: 2026-11-26)</p>
+          <p>&copy; 2026 <a class="link" href="" target="_blank" rel="external noopener">Polar Electro Oy</a>. All rights reserved. (Last updated: 2026-12-10)</p>
           <p>Generated by <a class="link" href="https://github.com/realm/jazzy" target="_blank" rel="external noopener">jazzy ♪♫ v0.15.3</a>, a <a class="link" href="https://realm.io" target="_blank" rel="external noopener">Realm</a> project.</p>
         </section>
       </article>

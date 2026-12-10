@@ -5,12 +5,14 @@ import com.polar.androidcommunications.api.ble.BleDeviceListener
 import com.polar.androidcommunications.api.ble.BleLogger
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpClient
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils
+import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpResponseError
 import com.polar.androidcommunications.api.ble.model.polar.BlePolarDeviceCapabilitiesUtility
 import com.polar.sdk.api.PolarSleepApi
 import com.polar.sdk.api.errors.PolarBleSdkInternalException
 import com.polar.sdk.api.errors.PolarServiceNotAvailable
 import com.polar.sdk.api.errors.PolarTimeoutException
 import com.polar.sdk.api.model.sleep.PolarSleepData
+import com.polar.sdk.api.model.sleep.PolarSleepFetchResult
 import com.polar.sdk.api.model.sleep.PolarSleepRecordingStatus
 import com.polar.sdk.impl.utils.PolarFileUtils.pFtpWriteOperation
 import com.polar.sdk.impl.utils.PolarServiceClientUtils
@@ -19,6 +21,9 @@ import com.polar.sdk.impl.utils.PolarSleepUtils
 import com.polar.sdk.impl.utils.receiveRestApiEvents
 import com.google.gson.JsonElement
 import com.google.gson.JsonParser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
@@ -26,7 +31,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withTimeoutOrNull
+import protocol.PftpError.PbPFtpError
 import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 
 /**
  * Implementation of [PolarSleepApi].
@@ -43,6 +50,7 @@ internal class PolarSleepApiImpl(
     companion object {
         private const val TAG = "PolarSleepApiImpl"
         private const val SLEEP_RECORDING_STATE_EVENT = "sleep_recording_state"
+        private const val MIN_DAY_DIRECTORY_LOOKUP_SPAN_DAYS = 7L
     }
 
 
@@ -185,19 +193,59 @@ internal class PolarSleepApiImpl(
         identifier: String,
         fromDate: LocalDate,
         toDate: LocalDate
-    ): List<PolarSleepData> {
-        return apiCallGuard.guardSuspend("getSleep", identifier) {
-            val session = PolarServiceClientUtils.sessionPsFtpClientReady(identifier, listener)
-            val client = session.fetchClient(BlePsFtpUtils.RFC77_PFTP_SERVICE) as BlePsFtpClient?
-                ?: throw PolarServiceNotAvailable()
-            val dates = generateSequence(fromDate) { it.plusDays(1) }.takeWhile { !it.isAfter(toDate) }.toList()
-            dates.mapNotNull { date ->
-                try {
-                    val result = PolarSleepUtils.readSleepDataFromDayDirectory(client, date)
-                    if (result.sleepStartTime != null) PolarSleepData(date, result) else null
-                } catch (e: Throwable) {
+    ): List<PolarSleepData> = fetchSleepResults("getSleep", identifier, fromDate, toDate).mapNotNull { outcome ->
+        (outcome as? PolarSleepFetchResult.Available)?.let { PolarSleepData(it.date, it.result) }
+    }
+
+    override suspend fun getSleepResults(
+        identifier: String,
+        fromDate: LocalDate,
+        toDate: LocalDate
+    ): List<PolarSleepFetchResult> = fetchSleepResults("getSleepResults", identifier, fromDate, toDate)
+
+    private suspend fun fetchSleepResults(
+        callName: String,
+        identifier: String,
+        fromDate: LocalDate,
+        toDate: LocalDate
+    ): List<PolarSleepFetchResult> = apiCallGuard.guardSuspend(callName, identifier) {
+        val session = PolarServiceClientUtils.sessionPsFtpClientReady(identifier, listener)
+        val client = session.fetchClient(BlePsFtpUtils.RFC77_PFTP_SERVICE) as BlePsFtpClient?
+            ?: throw PolarServiceNotAvailable()
+        val dayDirectories = if (ChronoUnit.DAYS.between(fromDate, toDate) >= MIN_DAY_DIRECTORY_LOOKUP_SPAN_DAYS) {
+            try {
+                PolarSleepUtils.listDayDirectories(client)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                BleLogger.w(TAG, "Failed to list day directories; reading sleep results directly: $e")
+                null
+            }
+        } else {
+            null
+        }
+        val dates = generateSequence(fromDate.takeUnless { it.isAfter(toDate) }) {
+            if (it == toDate) null else it.plusDays(1)
+        }
+        dates.asIterable().map { date ->
+            currentCoroutineContext().ensureActive()
+            if (dayDirectories != null && PolarSleepUtils.dayDirectoryName(date) !in dayDirectories) {
+                return@map PolarSleepFetchResult.NotFound(date)
+            }
+            try {
+                val result = PolarSleepUtils.readSleepDataFromDayDirectory(client, date)
+                if (result.sleepStartTime == null) {
+                    throw PolarBleSdkInternalException("Sleep result for $date has no start time")
+                }
+                PolarSleepFetchResult.Available(date, result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is PftpResponseError && e.error == PbPFtpError.NO_SUCH_FILE_OR_DIRECTORY.number) {
+                    PolarSleepFetchResult.NotFound(date)
+                } else {
                     BleLogger.w(TAG, "Failed to read sleep data for $date: $e")
-                    null
+                    PolarSleepFetchResult.Failure(date, e)
                 }
             }
         }

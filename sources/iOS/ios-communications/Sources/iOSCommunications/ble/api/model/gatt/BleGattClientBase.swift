@@ -19,10 +19,12 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
         let uuid: CBUUID
         var state: AtomicInteger = AtomicInteger.init(initialValue: -1)
         let disableOnDisconnect: Bool
+        let enableOnConnect: Bool
     }
 
     private var notificationCharacteristics = [notificationChr]()
     private var characteristics = Set<CBUUID>()
+    private let characteristicsLock = NSRecursiveLock()
     private let availableCharacteristics = AtomicList<CBUUID>()
     private var characteristicsRead = Set<CBUUID>()
     private let availableReadableCharacteristics = AtomicList<CBUUID>()
@@ -31,7 +33,6 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
     private let serviceDiscoveredLock = NSLock()
     private let charsDiscovered = AtomicBoolean(initialValue: false)
     private let charsDiscoveredLock = NSLock()
-    private var cancellables = Set<AnyCancellable>()
 
     let ATT_NOTIFY_OR_INDICATE_STATE_UNKNOWN = -1
     let ATT_NOTIFY_OR_INDICATE_ON = 0
@@ -39,6 +40,7 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
     let ATT_NOTIFY_OR_INDICATE_ERROR = 2
 
     private var notificationWaitObservers = AtomicList<NotificationWaitObserver>()
+    private let notificationWaitLock = NSLock()
 
     /// Wraps a service-wait promise so it can be identified by object identity
     /// and safely resolved exactly once.
@@ -65,12 +67,16 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
     private class NotificationWaitObserver {
         let promise: (Result<Void, Error>) -> Void
         let uuid: CBUUID
+        let enabled: Bool
+        let isWrite: Bool
         private let lock = NSLock()
         private var cancelled = false
 
-        init(_ promise: @escaping (Result<Void, Error>) -> Void, uuid: CBUUID) {
+        init(_ promise: @escaping (Result<Void, Error>) -> Void, uuid: CBUUID, enabled: Bool, isWrite: Bool = false) {
             self.promise = promise
             self.uuid = uuid
+            self.enabled = enabled
+            self.isWrite = isWrite
         }
 
         /// Mark this observer as cancelled so that a concurrent delivery in
@@ -97,82 +103,109 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
     }
 
     func addCharacteristicRead(_ chr: CBUUID) {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
         characteristics.insert(chr)
         characteristicsRead.insert(chr)
     }
 
     func addCharacteristic(_ chr: CBUUID) {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
         characteristics.insert(chr)
     }
 
     /// Characteristic notification/indication is automatically enabled on connection establishment.
     func automaticEnableNotificationsOnConnect(chr: CBUUID, disableOnDisconnect: Bool = false) {
         BleLogger.trace("Automatically enable characteristic notification \(chr.uuidString) on connect. Disable on disconnect: \(disableOnDisconnect)")
-        addCharacteristicNotification(chr, disableOnDisconnect: disableOnDisconnect)
+        addCharacteristicNotification(chr, disableOnDisconnect: disableOnDisconnect, enableOnConnect: true)
     }
 
     /// Enable characteristic notification/indication.
-    func enableCharacteristicNotification(chr: CBUUID, disableOnDisconnect: Bool = false) -> AnyPublisher<Never, Error> {
-        return Deferred {
-            Future<Void, Error> { [weak self] promise in
-                guard let self = self else { promise(.success(())); return }
-                if !self.containsNotifyCharacteristic(chr) {
-                    BleLogger.trace("GATT Base request notification enable for chr: \(chr)")
-                    self.addCharacteristicNotification(chr, disableOnDisconnect: disableOnDisconnect)
-                    self.writeCharacteristicNotification(chr: chr, enable: true)
-                        .sink(
-                            receiveCompletion: { completion in
-                                if case .failure(let error) = completion { promise(.failure(error)) }
-                            },
-                            receiveValue: { _ in promise(.success(())) }
-                        )
-                        .store(in: &self.cancellables)
-                } else {
-                    promise(.success(()))
-                }
+    func enableCharacteristicNotification(chr: CBUUID, disableOnDisconnect: Bool = false, ifCurrent: (() -> Bool)? = nil) -> AnyPublisher<Never, Error> {
+        return Deferred { [weak self] () -> AnyPublisher<Never, Error> in
+            guard let self else {
+                return Empty(completeImmediately: true).eraseToAnyPublisher()
             }
+            if !self.hasPendingNotificationWrite(chr), let state = self.getNotificationCharacteristicState(chr)?.get(),
+               state == self.ATT_NOTIFY_OR_INDICATE_ON ||
+                (state == self.ATT_NOTIFY_OR_INDICATE_STATE_UNKNOWN && self.automaticallyEnablesNotification(chr)) {
+                return Empty(completeImmediately: true).eraseToAnyPublisher()
+            }
+            BleLogger.trace("GATT Base request notification enable for chr: \(chr)")
+            self.addCharacteristicNotification(chr, disableOnDisconnect: disableOnDisconnect)
+            return self.writeCharacteristicNotification(chr: chr, enable: true, ifCurrent: ifCurrent)
+                .handleEvents(receiveCompletion: { [weak self] completion in
+                    guard case .failure = completion, let self else { return }
+                    self.notificationWaitLock.lock()
+                    self.characteristicsLock.lock()
+                    self.notificationCharacteristics.first { $0.uuid.isEqual(chr) }?.state.set(self.ATT_NOTIFY_OR_INDICATE_ERROR)
+                    if !self.notificationWaitObservers.list().contains(where: { $0.isWrite && $0.uuid.isEqual(chr) }) {
+                        self.notificationCharacteristics.removeAll { $0.uuid.isEqual(chr) && !$0.enableOnConnect }
+                    }
+                    self.characteristicsLock.unlock()
+                    self.notificationWaitLock.unlock()
+                })
+                .ignoreOutput().eraseToAnyPublisher()
         }
-        .ignoreOutput()
         .eraseToAnyPublisher()
     }
 
     /// Disable characteristic notification/indication.
-    func disableCharacteristicNotification(chr: CBUUID) -> AnyPublisher<Never, Error> {
-        return Deferred {
-            Future<Void, Error> { [weak self] promise in
-                guard let self = self else { promise(.success(())); return }
-                if self.containsNotifyCharacteristic(chr) {
-                    BleLogger.trace("GATT Base request notification disable for chr: \(chr)")
-                    self.writeCharacteristicNotification(chr: chr, enable: false)
-                        .sink(
-                            receiveCompletion: { completion in
-                                if case .failure(let error) = completion { promise(.failure(error)) }
-                            },
-                            receiveValue: { _ in promise(.success(())) }
-                        )
-                        .store(in: &self.cancellables)
-                } else {
-                    promise(.success(()))
-                }
+    func disableCharacteristicNotification(chr: CBUUID, ifCurrent: (() -> Bool)? = nil) -> AnyPublisher<Never, Error> {
+        return Deferred { [weak self] () -> AnyPublisher<Never, Error> in
+            guard let self, self.containsNotifyCharacteristic(chr) else {
+                return Empty(completeImmediately: true).eraseToAnyPublisher()
             }
+            BleLogger.trace("GATT Base request notification disable for chr: \(chr)")
+            return self.writeCharacteristicNotification(chr: chr, enable: false, ifCurrent: ifCurrent)
+                .handleEvents(receiveCompletion: { [weak self] completion in
+                    guard case .finished = completion, let self else { return }
+                    self.notificationWaitLock.lock()
+                    self.characteristicsLock.lock()
+                    if !self.notificationWaitObservers.list().contains(where: { $0.isWrite && $0.uuid.isEqual(chr) }) {
+                        self.notificationCharacteristics.removeAll { $0.uuid.isEqual(chr) && !$0.enableOnConnect }
+                    }
+                    self.characteristicsLock.unlock()
+                    self.notificationWaitLock.unlock()
+                })
+                .ignoreOutput().eraseToAnyPublisher()
         }
-        .ignoreOutput()
         .eraseToAnyPublisher()
     }
 
     func containsCharacteristic(_ chr: CBUUID) -> Bool {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
         return characteristics.contains(chr)
     }
 
     func containsNotifyCharacteristic(_ chr: CBUUID) -> Bool {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
         return notificationCharacteristics.contains { $0.uuid.isEqual(chr) }
     }
 
+    func automaticallyEnablesNotification(_ chr: CBUUID) -> Bool {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
+        return notificationCharacteristics.contains { $0.uuid.isEqual(chr) && $0.enableOnConnect }
+    }
+
+    func registerOnDemandNotification(_ chr: CBUUID) {
+        addCharacteristicNotification(chr)
+    }
+
+    func isCharacteristicAvailable(_ chr: CBUUID) -> Bool {
+        return availableCharacteristics.list().contains(chr)
+    }
+
+    /// Called when the connection ends, before the transport tears down the clients. Clients that guard
+    /// their requests per connection invalidate the current connection scope here.
+    func invalidateConnectionScope() {}
+
     func containsReadCharacteristic(_ chr: CBUUID) -> Bool {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
         return characteristicsRead.contains(chr)
     }
 
     func getNotificationCharacteristicState(_ chr: CBUUID) -> AtomicInteger? {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
         return notificationCharacteristics.first { $0.uuid.isEqual(chr) }?.state ?? nil
     }
 
@@ -194,12 +227,16 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
         mtuSize = 20
         availableCharacteristics.removeAll()
         availableReadableCharacteristics.removeAll()
+        characteristicsLock.lock()
         notificationCharacteristics.forEach { pair in
             pair.state.set(ATT_NOTIFY_OR_INDICATE_STATE_UNKNOWN)
         }
-        notificationWaitObservers.list().forEach { $0.promise(.failure(BleGattException.gattDisconnected)) }
-        notificationWaitObservers.removeAll()
-        cancellables.removeAll()
+        notificationCharacteristics.removeAll { !$0.enableOnConnect }
+        characteristicsLock.unlock()
+        notificationWaitLock.lock()
+        let notificationWaiters = notificationWaitObservers.drain()
+        notificationWaitLock.unlock()
+        notificationWaiters.filter { $0.isActive() }.forEach { $0.promise(.failure(BleGattException.gattDisconnected)) }
     }
 
     public func processServiceData(_ chr: CBUUID, data: Data, err: Int) {
@@ -208,8 +245,18 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
 
     /// Call when notify descriptor is written on Gatt service.
     public func notifyDescriptorWritten(_ chr: CBUUID, enabled: Bool, err: Int) {
+        completeNotificationWrite(chr, enabled: enabled, err: err, automatic: false)
+    }
+
+    func notifyAutomaticDescriptorWritten(_ chr: CBUUID, enabled: Bool, err: Int) {
+        completeNotificationWrite(chr, enabled: enabled, err: err, automatic: true)
+    }
+
+    private func completeNotificationWrite(_ chr: CBUUID, enabled: Bool, err: Int, automatic: Bool) {
         BleLogger.trace("GATT Base notifyDescriptorWritten for chr: \(chr) enabled: \(enabled) err \(err)")
 
+        notificationWaitLock.lock()
+        characteristicsLock.lock()
         if let notifChr = notificationCharacteristics.first(where: { $0.uuid.isEqual(chr) }) {
             if err == 0 && enabled {
                 notifChr.state.set(ATT_NOTIFY_OR_INDICATE_ON)
@@ -219,8 +266,22 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
                 notifChr.state.set(ATT_NOTIFY_OR_INDICATE_ERROR)
             }
         }
+        characteristicsLock.unlock()
 
-        let list = notificationWaitObservers.list().filter { $0.uuid.isEqual(chr) }
+        let matching = notificationWaitObservers.list().filter { $0.uuid.isEqual(chr) && $0.enabled == enabled }
+        let writes = automatic ? [] : Array(matching.filter { $0.isWrite }.prefix(1))
+        let list = matching.filter { !$0.isWrite } + writes
+        for observer in list {
+            notificationWaitObservers.remove { $0 === observer }
+        }
+        if list.contains(where: { $0.isWrite }),
+           !notificationWaitObservers.list().contains(where: { $0.isWrite && $0.uuid.isEqual(chr) }),
+           (!enabled && err == 0) || (enabled && err != 0) {
+            characteristicsLock.lock()
+            notificationCharacteristics.removeAll { $0.uuid.isEqual(chr) && !$0.enableOnConnect }
+            characteristicsLock.unlock()
+        }
+        notificationWaitLock.unlock()
         for object in list {
             guard object.isActive() else { continue }
             if err == 0 {
@@ -374,63 +435,95 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
 
     /// Tear down the client before connection is closed.
     public func tearDown() -> AnyPublisher<Never, Error> {
-        if let notification = notificationCharacteristics.first(where: {
+        characteristicsLock.lock()
+        let notification = notificationCharacteristics.first(where: {
             $0.state.get() == ATT_NOTIFY_OR_INDICATE_ON && $0.disableOnDisconnect
-        }) {
+        })
+        characteristicsLock.unlock()
+        if let notification {
             return disableCharacteristicNotification(chr: notification.uuid)
         } else {
             return Empty<Never, Error>().eraseToAnyPublisher()
         }
     }
 
-    private func writeCharacteristicNotification(chr: CBUUID, enable: Bool) -> AnyPublisher<Void, Error> {
+    private func writeCharacteristicNotification(chr: CBUUID, enable: Bool, ifCurrent: (() -> Bool)? = nil) -> AnyPublisher<Void, Error> {
         return Deferred {
-            Future<Void, Error> { [weak self] promise in
-                guard let self = self else { promise(.success(())); return }
+            var observer: NotificationWaitObserver?
+            return Future<Void, Error> { [weak self] promise in
+                guard let self = self else { promise(.failure(BleGattException.gattDisconnected)); return }
+                self.notificationWaitLock.lock()
+                self.characteristicsLock.lock()
                 if let notifChr = self.notificationCharacteristics.first(where: { $0.uuid.isEqual(chr) }) {
                     notifChr.state.set(self.ATT_NOTIFY_OR_INDICATE_STATE_UNKNOWN)
                 }
+                self.characteristicsLock.unlock()
+                let waiter = NotificationWaitObserver(promise, uuid: chr, enabled: enable, isWrite: true)
+                observer = waiter
+                self.notificationWaitObservers.append(waiter)
+                self.notificationWaitLock.unlock()
                 do {
-                    try self.gattServiceTransmitter?.setCharacteristicNotify(
-                        self, serviceUuid: self.serviceUuid, characteristicUuid: chr, notify: enable)
-                    promise(.success(()))
+                    guard let transport = self.gattServiceTransmitter else { throw BleGattException.gattDisconnected }
+                    if let ifCurrent {
+                        guard let guarded = transport as? BleConditionalNotificationTransport else {
+                            throw BleGattException.gattCharacteristicNotifyError(
+                                errorCode: -1, errorDescription: "Transport cannot guard notification requests")
+                        }
+                        try guarded.setCharacteristicNotify(
+                            self, serviceUuid: self.serviceUuid, characteristicUuid: chr,
+                            notify: enable, ifCurrent: ifCurrent)
+                    } else {
+                        try transport.setCharacteristicNotify(
+                            self, serviceUuid: self.serviceUuid, characteristicUuid: chr, notify: enable)
+                    }
                 } catch {
+                    self.notificationWaitLock.lock()
+                    self.notificationWaitObservers.remove { $0 === waiter }
+                    self.notificationWaitLock.unlock()
                     promise(.failure(error))
                 }
             }
-        }
-        .flatMap { [weak self] _ -> AnyPublisher<Void, Error> in
-            guard let self = self else {
-                return Fail(error: BleGattException.gattDisconnected).eraseToAnyPublisher()
-            }
-            return self.waitNotification(chr, true, toBeEnabled: enable)
-                .map { _ -> Void in }
-                .eraseToAnyPublisher()
+            .handleEvents(receiveCancel: { [weak self] in
+                guard let self, let observer else { return }
+                self.notificationWaitLock.lock()
+                observer.markCancelled()
+                // The BLE operation is already queued and its callback must not resolve a later write.
+                self.notificationWaitLock.unlock()
+            })
         }
         .eraseToAnyPublisher()
     }
 
-    private func addCharacteristicNotification(_ chr: CBUUID, disableOnDisconnect: Bool = false) {
+    private func addCharacteristicNotification(_ chr: CBUUID, disableOnDisconnect: Bool = false, enableOnConnect: Bool = false) {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
         characteristics.insert(chr)
         if !containsNotifyCharacteristic(chr) {
             let chrNotification = notificationChr(
                 uuid: chr,
                 state: AtomicInteger.init(initialValue: ATT_NOTIFY_OR_INDICATE_STATE_UNKNOWN),
-                disableOnDisconnect: disableOnDisconnect
+                disableOnDisconnect: disableOnDisconnect,
+                enableOnConnect: enableOnConnect
             )
             notificationCharacteristics.append(chrNotification)
         }
     }
 
     func removeCharacteristicNotification(_ chr: CBUUID) {
+        characteristicsLock.lock(); defer { characteristicsLock.unlock() }
         BleLogger.trace("Remove notification characteristic for \(chr.uuidString)")
         notificationCharacteristics.removeAll { $0.uuid.isEqual(chr) }
         characteristics.remove(chr)
     }
 
+    private func hasPendingNotificationWrite(_ chr: CBUUID) -> Bool {
+        notificationWaitLock.lock(); defer { notificationWaitLock.unlock() }
+        return notificationWaitObservers.list().contains { $0.isWrite && $0.uuid.isEqual(chr) }
+    }
+
     private func waitNotification(_ chr: CBUUID, _ checkConnection: Bool, toBeEnabled: Bool) -> AnyPublisher<Never, Error> {
         return Deferred {
-            Future<Void, Error> { [weak self] promise in
+            var observer: NotificationWaitObserver?
+            return Future<Void, Error> { [weak self] promise in
                 guard let self = self else { promise(.failure(BleGattException.gattDisconnected)); return }
                 let integer = self.getNotificationCharacteristicState(chr)
                 guard integer != nil else {
@@ -441,13 +534,21 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
                     promise(.failure(BleGattException.gattDisconnected))
                     return
                 }
-                if integer?.get() != self.ATT_NOTIFY_OR_INDICATE_STATE_UNKNOWN {
-                    if (toBeEnabled && integer?.get() == self.ATT_NOTIFY_OR_INDICATE_ON)
-                        || (!toBeEnabled && integer?.get() == self.ATT_NOTIFY_OR_INDICATE_OFF) {
+                self.notificationWaitLock.lock()
+                let state = integer!.get()
+                if state == self.ATT_NOTIFY_OR_INDICATE_STATE_UNKNOWN {
+                    let subscriber = NotificationWaitObserver(promise, uuid: chr, enabled: toBeEnabled)
+                    observer = subscriber
+                    self.notificationWaitObservers.append(subscriber)
+                    self.notificationWaitLock.unlock()
+                } else {
+                    self.notificationWaitLock.unlock()
+                    if (toBeEnabled && state == self.ATT_NOTIFY_OR_INDICATE_ON)
+                        || (!toBeEnabled && state == self.ATT_NOTIFY_OR_INDICATE_OFF) {
                         promise(.success(()))
-                    } else if toBeEnabled && integer?.get() == self.ATT_NOTIFY_OR_INDICATE_OFF {
+                    } else if toBeEnabled && state == self.ATT_NOTIFY_OR_INDICATE_OFF {
                         promise(.failure(BleGattException.gattCharacteristicNotifyNotEnabled))
-                    } else if !toBeEnabled && integer?.get() == self.ATT_NOTIFY_OR_INDICATE_ON {
+                    } else if !toBeEnabled && state == self.ATT_NOTIFY_OR_INDICATE_ON {
                         promise(.failure(BleGattException.gattCharacteristicNotifyNotDisabled))
                     } else {
                         promise(.failure(BleGattException.gattCharacteristicNotifyError(
@@ -455,16 +556,14 @@ open class BleGattClientBase: Hashable, @unchecked Sendable {
                             errorDescription: "notify description failed. Waiting for enable: \(toBeEnabled). Error code is not known report as -1"
                         )))
                     }
-                } else {
-                    let subscriber = NotificationWaitObserver(promise, uuid: chr)
-                    self.notificationWaitObservers.append(subscriber)
                 }
             }
             .handleEvents(receiveCancel: { [weak self] in
-                self?.notificationWaitObservers.remove {
-                    if $0.uuid.isEqual(chr) { $0.markCancelled(); return true }
-                    return false
-                }
+                guard let self, let observer else { return }
+                self.notificationWaitLock.lock()
+                observer.markCancelled()
+                self.notificationWaitObservers.remove { $0 === observer }
+                self.notificationWaitLock.unlock()
             })
         }
         .ignoreOutput()

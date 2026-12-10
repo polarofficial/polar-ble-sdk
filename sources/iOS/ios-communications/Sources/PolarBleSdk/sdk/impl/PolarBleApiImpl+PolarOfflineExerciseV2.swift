@@ -79,7 +79,7 @@ extension PolarBleApiImpl: PolarOfflineExerciseV2Api {
         logApiCall("listOfflineExercisesV2", ("identifier", identifier))
         let fileUtilsLocal = PolarFileUtils(listener: listener, serviceClientUtils: serviceClientUtils)
         return AsyncThrowingStream { continuation in
-            self.apiCallGuard.streamTask("listOfflineExercisesV2", identifier, continuation) {
+            self.apiCallGuard.streamTask("listOfflineExercisesV2", identifier, continuation) { continuation in
                 do {
                     for try await path in fileUtilsLocal.listFiles(identifier: identifier, folderPath: directoryPath, condition: { $0.hasSuffix(Self.samplesFile) }, recurseDeep: true) {
                         continuation.yield((path: path, date: Date(), entryId: URL(fileURLWithPath: path).lastPathComponent))

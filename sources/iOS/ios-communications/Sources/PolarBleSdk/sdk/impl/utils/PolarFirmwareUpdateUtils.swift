@@ -26,19 +26,32 @@ class PolarFirmwareUpdateUtils {
             $0.command = .get
             $0.path = DEVICE_FIRMWARE_INFO_PATH
         }
-        do {
-            let serializedBytes = try request.serializedData()
-            let response = try await client.request(serializedBytes)
-            let proto = try Data_PbDeviceInfo(serializedBytes: response as Data)
-            return PolarFirmwareVersionInfo(
-                deviceFwVersion: devicePbVersionToString(pbVersion: proto.deviceVersion),
-                deviceModelName: proto.modelName,
-                deviceHardwareCode: proto.hardwareCode
-            )
-        } catch {
-            BleLogger.error("Failed to request device info: \(deviceId), error: \(error)")
+        guard let serializedBytes = try? request.serializedData() else { return nil }
+        for attempt in 0..<2 {
+            guard !Task.isCancelled else { return nil }
+            let response: NSData
+            do {
+                response = try await client.request(serializedBytes)
+            } catch BlePsFtpException.responseError(let code) where attempt == 0 && code == BlePsFtpUtility.PFTP_AIR_PACKET_LOST_ERROR {
+                BleLogger.trace("Retrying PS-FTP device info read after packet loss: \(deviceId)")
+                continue
+            } catch {
+                BleLogger.error("Failed to request device info: \(deviceId), error: \(error)")
+                return nil
+            }
+            guard !Task.isCancelled else { return nil }
+            // An empty or unrelated protobuf can decode successfully with default values.
+            if let proto = try? Data_PbDeviceInfo(serializedBytes: response as Data), proto.hasDeviceVersion {
+                let version = devicePbVersionToString(pbVersion: proto.deviceVersion)
+                let hardwareCode = proto.hardwareCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                if version != "0.0.0", !hardwareCode.isEmpty {
+                    return PolarFirmwareVersionInfo(deviceFwVersion: version, deviceModelName: proto.modelName, deviceHardwareCode: hardwareCode)
+                }
+            }
+            BleLogger.error("Invalid PS-FTP firmware metadata for device: \(deviceId)")
             return nil
         }
+        return nil
     }
 
     static func isAvailableFirmwareVersionHigher(currentVersion: String, availableVersion: String) -> Bool {

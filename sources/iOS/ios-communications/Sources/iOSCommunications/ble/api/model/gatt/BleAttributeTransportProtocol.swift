@@ -32,3 +32,10 @@ public protocol BleAttributeTransportProtocol: AnyObject {
 public extension BleAttributeTransportProtocol {
     func discardPendingWriteWithoutResponse(_ parent: BleGattClientBase, characteristicUuid: CBUUID) {}
 }
+
+protocol BleConditionalNotificationTransport: AnyObject {
+    func setCharacteristicNotify(
+        _ parent: BleGattClientBase, serviceUuid: CBUUID, characteristicUuid: CBUUID,
+        notify: Bool, ifCurrent: @escaping () -> Bool
+    ) throws
+}

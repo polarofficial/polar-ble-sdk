@@ -10,7 +10,7 @@ import retrofit2.http.Streaming
 import retrofit2.http.Url
 
 interface FirmwareUpdateApi {
-    @POST("/api/v1/firmware-update/check")
+    @POST("api/v1/firmware-update/check")
     @Headers(
         "Accept: application/json",
         "Content-Type: application/json"

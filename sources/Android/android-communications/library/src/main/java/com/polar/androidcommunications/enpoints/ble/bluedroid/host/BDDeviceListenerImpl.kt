@@ -44,7 +44,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
@@ -86,6 +88,7 @@ class BDDeviceListenerImpl(
     private lateinit var bondingManager: BDBondingListener
     private val observers = AtomicSet<Channel<BleDeviceSession>>()
     private lateinit var connectionHandler: ConnectionHandler
+    private val blePowerOn = MutableStateFlow(false)
     // Replay latest state so late subscribers (e.g. monitor started right before/after openSessionDirect)
     // still receive the current session status.
     private val _deviceSessionStateFlow = MutableSharedFlow<Pair<BleDeviceSession, DeviceSessionState>>(replay = 1, extraBufferCapacity = 64)
@@ -150,30 +153,52 @@ class BDDeviceListenerImpl(
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     override fun search(fetchKnownDevices: Boolean): Flow<BleDeviceSession> {
+        return scan {
+            if (fetchKnownDevices) {
+                val devices = btManager.getDevicesMatchingConnectionStates(
+                    BluetoothProfile.GATT,
+                    intArrayOf(BluetoothProfile.STATE_CONNECTED, BluetoothProfile.STATE_CONNECTING)
+                )
+                (devices + bluetoothAdapter.bondedDevices.orEmpty()).forEach { sessionForKnownDevice(it) }
+                sessions.copyDeviceList()
+            } else {
+                emptyList()
+            }
+        }
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    override fun searchForNearbyDevices(): Flow<BleDeviceSession> = scan {
+        // Check the adapter too: its state may change before the broadcast reaches us.
+        if (!bleActive()) blePowerOn.first { it && bleActive() }
+        val systemConnected = btManager.getConnectedDevices(BluetoothProfile.GATT)
+            .mapNotNull { sessionForKnownDevice(it) }
+        val sdkConnected = sessions.copyDeviceList().filter { it.sessionState == DeviceSessionState.SESSION_OPEN }
+        (systemConnected + sdkConnected).distinctBy { it.address }
+    }
+
+    @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+    private fun sessionForKnownDevice(device: BluetoothDevice): BDDeviceSessionImpl? {
+        if (device.type != BluetoothDevice.DEVICE_TYPE_LE && device.type != BluetoothDevice.DEVICE_TYPE_DUAL) return null
+        val session = sessions.getSession(device) ?: BDDeviceSessionImpl(
+            context, device, scanCallback, bondingManager, factory
+        ).also { sessions.addSession(it) }
+        // Fill missing identity only; cached names must not replace advertised names.
+        if (session.name.isEmpty()) {
+            session.advertisementContent.advertisementDeviceNamePrefix = advertisingDeviceNamePrefix
+            device.name?.let { session.advertisementContent.processName(it) }
+        }
+        return session
+    }
+
+    private fun scan(initialResults: suspend () -> Iterable<BleDeviceSession>): Flow<BleDeviceSession> {
         return flow {
             val channel = Channel<BleDeviceSession>(Channel.UNLIMITED)
             observers.add(channel)
             try {
                 scanCallback.clientAdded()
-                if (fetchKnownDevices) {
-                    val devices = btManager.getDevicesMatchingConnectionStates(
-                        BluetoothProfile.GATT,
-                        intArrayOf(BluetoothProfile.STATE_CONNECTED, BluetoothProfile.STATE_CONNECTING)
-                    )
-                    for (device in devices + bluetoothAdapter.bondedDevices.orEmpty()) {
-                        if (device.type != BluetoothDevice.DEVICE_TYPE_LE && device.type != BluetoothDevice.DEVICE_TYPE_DUAL) continue
-                        val session = sessions.getSession(device) ?: BDDeviceSessionImpl(
-                            context, device, scanCallback, bondingManager, factory
-                        ).also { sessions.addSession(it) }
-                        // Fill missing identity only; cached names must not replace advertised names.
-                        if (session.name.isEmpty()) {
-                            session.advertisementContent.advertisementDeviceNamePrefix = advertisingDeviceNamePrefix
-                            device.name?.let { session.advertisementContent.processName(it) }
-                        }
-                    }
-                    for (session in sessions.copyDeviceList()) {
-                        emit(session)
-                    }
+                for (session in initialResults()) {
+                    emit(session)
                 }
                 for (item in channel) {
                     emit(item)
@@ -298,22 +323,28 @@ class BDDeviceListenerImpl(
     private val connectionInterface: ConnectionInterface = object : ConnectionInterface {
         @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
         override fun connectDevice(session: BDDeviceSessionImpl?) {
-            var gatt: BluetoothGatt? = null
-            if (getBuildVersion() >= Build.VERSION_CODES.O) {
-                var mask = BluetoothDevice.PHY_LE_1M_MASK
-                if (bluetoothAdapter.isLe2MPhySupported) mask = mask or BluetoothDevice.PHY_LE_2M_MASK
-                d(TAG, "Attempt connect to device " + session?.name + " with the mask " + mask)
-                if (session != null) {
-                    gatt = session.bluetoothDevice.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE, mask)
+            session?.resetGatt()
+            val callback = PendingGattCallback(gattCallback)
+            try {
+                var gatt: BluetoothGatt? = null
+                if (getBuildVersion() >= Build.VERSION_CODES.O) {
+                    var mask = BluetoothDevice.PHY_LE_1M_MASK
+                    if (bluetoothAdapter.isLe2MPhySupported) mask = mask or BluetoothDevice.PHY_LE_2M_MASK
+                    d(TAG, "Attempt connect to device " + session?.name + " with the mask " + mask)
+                    if (session != null) {
+                        gatt = session.bluetoothDevice.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE, mask)
+                    }
+                } else {
+                    d(TAG, "Attempt connect to device " + session?.name)
+                    if (session != null) {
+                        gatt = session.bluetoothDevice.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+                    }
                 }
-            } else {
-                d(TAG, "Attempt connect to device " + session?.name)
                 if (session != null) {
-                    gatt = session.bluetoothDevice.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+                    session.gatt = gatt
                 }
-            }
-            if (session != null) {
-                session.gatt = gatt
+            } finally {
+                callback.registered()
             }
         }
 
@@ -323,12 +354,17 @@ class BDDeviceListenerImpl(
             // A parked session has no live link; drop any leftover GATT so its client slot is freed.
             session.resetGatt()
             d(TAG, "Background connect request (autoConnect) for ${session.address}")
-            session.gatt = if (getBuildVersion() >= Build.VERSION_CODES.O) {
-                var mask = BluetoothDevice.PHY_LE_1M_MASK
-                if (bluetoothAdapter.isLe2MPhySupported) mask = mask or BluetoothDevice.PHY_LE_2M_MASK
-                session.bluetoothDevice.connectGatt(context, true, gattCallback, BluetoothDevice.TRANSPORT_LE, mask)
-            } else {
-                session.bluetoothDevice.connectGatt(context, true, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            val callback = PendingGattCallback(gattCallback)
+            try {
+                session.gatt = if (getBuildVersion() >= Build.VERSION_CODES.O) {
+                    var mask = BluetoothDevice.PHY_LE_1M_MASK
+                    if (bluetoothAdapter.isLe2MPhySupported) mask = mask or BluetoothDevice.PHY_LE_2M_MASK
+                    session.bluetoothDevice.connectGatt(context, true, callback, BluetoothDevice.TRANSPORT_LE, mask)
+                } else {
+                    session.bluetoothDevice.connectGatt(context, true, callback, BluetoothDevice.TRANSPORT_LE)
+                }
+            } finally {
+                callback.registered()
             }
         }
 
@@ -589,6 +625,7 @@ class BDDeviceListenerImpl(
     private val blePowerStateListener: BlePowerState = object : BlePowerState {
         override fun blePoweredOff() {
             e(TAG, "BLE powered off")
+            blePowerOn.value = false
             scanCallback.powerOff()
             powerStateChangedCallback?.stateChanged(false)
             indicatesPairingProblem = kotlin.Pair(true, BluetoothGatt.STATE_DISCONNECTED)
@@ -602,6 +639,7 @@ class BDDeviceListenerImpl(
             d(TAG, "BLE powered on")
             connectionHandler.blePoweredOn(sessions.sessions.objects())
             scanCallback.powerOn()
+            blePowerOn.value = true
             powerStateChangedCallback?.stateChanged(true)
         }
     }

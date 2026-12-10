@@ -2,8 +2,11 @@ package com.polar.polarsensordatacollector.repository
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.polar.androidcommunications.api.ble.model.gatt.client.BatteryPresentState
 import com.polar.androidcommunications.api.ble.model.gatt.client.BleDisClient
 import com.polar.androidcommunications.api.ble.model.gatt.client.ChargeState
+import com.polar.androidcommunications.api.ble.model.gatt.client.PowerSourceState
+import com.polar.androidcommunications.api.ble.model.gatt.client.PowerSourcesState
 import com.polar.polarsensordatacollector.DataCollector
 import com.polar.polarsensordatacollector.R
 import com.polar.polarsensordatacollector.crypto.SecretKeyManager
@@ -41,6 +44,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -461,17 +465,29 @@ class PolarDeviceRepositoryTest {
     }
 
     @Test
-    fun `disconnect callbacks remove only the disconnected device charging state`() {
+    fun `disconnect callbacks clear charging and power source states per device`() {
         // Arrange
-        repository.batteryChargingStatusReceived("one", ChargeState.CHARGING)
-        repository.batteryChargingStatusReceived("two", ChargeState.CHARGING)
+        val connected = PowerSourcesState(BatteryPresentState.PRESENT, PowerSourceState.CONNECTED, PowerSourceState.NOT_CONNECTED)
+        val disconnected = connected.copy(wiredExternalPowerConnected = PowerSourceState.NOT_CONNECTED)
 
-        // Act and assert
+        // Act
+        repository.batteryChargingStatusReceived(id, ChargeState.CHARGING)
+        repository.batteryChargingStatusReceived("other", ChargeState.DISCHARGING_ACTIVE)
+        repository.powerSourcesStateReceived(id, connected)
+        repository.powerSourcesStateReceived("other", disconnected)
+
+        // Assert
+        assertEquals(mapOf(id to ChargeState.CHARGING, "other" to ChargeState.DISCHARGING_ACTIVE), repository.deviceChargingStates.value)
+        assertEquals(mapOf(id to connected, "other" to disconnected), repository.devicePowerSources.value)
+
+        // Act and Assert
+        repository.deviceDisconnected(deviceInfo(), disconnectInfo(PolarBleRecoveryAction.NONE))
+        assertEquals(mapOf("other" to ChargeState.DISCHARGING_ACTIVE), repository.deviceChargingStates.value)
+        assertEquals(mapOf("other" to disconnected), repository.devicePowerSources.value)
         @Suppress("DEPRECATION")
-        repository.deviceDisconnected(deviceInfo("one"))
-        assertEquals(mapOf("two" to ChargeState.CHARGING), repository.deviceChargingStates.value)
-        repository.deviceDisconnected(deviceInfo("two"), disconnectInfo(PolarBleRecoveryAction.NONE))
+        repository.deviceDisconnected(deviceInfo("other"))
         assertTrue(repository.deviceChargingStates.value.isEmpty())
+        assertTrue(repository.devicePowerSources.value.isEmpty())
     }
 
     @Test
@@ -603,6 +619,49 @@ class PolarDeviceRepositoryTest {
 
         // Act and Assert
         assertTrue(repository.checkFirmwareUpdate(id).toList().isEmpty())
+    }
+
+    @Test
+    fun `firmware API URL is restored and invalid changes are not persisted`() {
+        val baseUrl = "https://fma.example.com/staging/"
+
+        assertTrue(repository.setFirmwareUpdateApiBaseUrl(baseUrl.removeSuffix("/")))
+        assertFalse(repository.setFirmwareUpdateApiBaseUrl(baseUrl))
+        assertThrows(IllegalArgumentException::class.java) { repository.setFirmwareUpdateApiBaseUrl("bad") }
+        assertEquals(baseUrl, repository.firmwareUpdateApiBaseUrl)
+
+        repository.sdkShutDown()
+        repository = PolarDeviceRepository(api, collector, security, DeviceApiCallSerializer(), context)
+        assertEquals(baseUrl, repository.firmwareUpdateApiBaseUrl)
+
+        assertTrue(repository.setFirmwareUpdateApiBaseUrl(null))
+        assertFalse(repository.setFirmwareUpdateApiBaseUrl(null))
+        assertNull(repository.firmwareUpdateApiBaseUrl)
+    }
+
+    @Test
+    fun `firmware calls use saved FMA only for discovery`() = runBlocking {
+        val baseUrl = "https://fma.example.com/staging/"
+        val packageUrl = "https://packages.example.com/firmware.zip"
+        every { api.checkFirmwareUpdate(id, baseUrl) } returns flowOf()
+        every { api.updateFirmwareWithFma(id, baseUrl) } returns flowOf()
+        every { api.updateFirmware(id, packageUrl) } returns flowOf()
+        every { api.checkFirmwareUpdate(id) } returns flowOf()
+        every { api.updateFirmware(id) } returns flowOf()
+
+        repository.setFirmwareUpdateApiBaseUrl(baseUrl)
+        repository.checkFirmwareUpdate(id).toList()
+        repository.doFirmwareUpdate(id).toList()
+        repository.doFirmwareUpdate(id, packageUrl).toList()
+        repository.setFirmwareUpdateApiBaseUrl(null)
+        repository.checkFirmwareUpdate(id).toList()
+        repository.doFirmwareUpdate(id).toList()
+
+        verify(exactly = 1) { api.checkFirmwareUpdate(id, baseUrl) }
+        verify(exactly = 1) { api.updateFirmwareWithFma(id, baseUrl) }
+        verify(exactly = 1) { api.updateFirmware(id, packageUrl) }
+        verify(exactly = 1) { api.checkFirmwareUpdate(id) }
+        verify(exactly = 1) { api.updateFirmware(id) }
     }
 
     @Test
@@ -770,7 +829,7 @@ class PolarDeviceRepositoryTest {
 
     @Test
     fun `activity data calls return results`() {
-        resultOf({ coEvery { api.getSleep(id, from, to) } returns emptyList() }, { coEvery { api.getSleep(id, from, to) } throws IllegalStateException("x") }) { repository.getSleepData(id, from, to) }
+        resultOf({ coEvery { api.getSleepResults(id, from, to) } returns emptyList() }, { coEvery { api.getSleepResults(id, from, to) } throws IllegalStateException("x") }) { repository.getSleepResults(id, from, to) }
         resultOf({ coEvery { api.getSteps(id, from, to) } returns emptyList() }, { coEvery { api.getSteps(id, from, to) } throws IllegalStateException("x") }) { repository.getStepsData(id, from, to) }
         resultOf({ coEvery { api.getCalories(id, from, to, any()) } returns emptyList() }, { coEvery { api.getCalories(id, from, to, any()) } throws IllegalStateException("x") }) {
             repository.getCaloriesData(id, from, to, com.polar.sdk.impl.utils.CaloriesType.ACTIVITY)

@@ -86,6 +86,7 @@ final class MulticastAsyncStream<T>: @unchecked Sendable {
     private let makeUpstream: () -> AsyncThrowingStream<T, Error>
     private var consumers: [(id: UUID, cont: AsyncThrowingStream<T, Error>.Continuation)] = []
     private var upstreamTask: Task<Void, Never>?
+    private var upstreamGeneration: UUID?
 
     init(upstream: @escaping () -> AsyncThrowingStream<T, Error>) {
         self.makeUpstream = upstream
@@ -109,7 +110,11 @@ final class MulticastAsyncStream<T>: @unchecked Sendable {
         let stream = AsyncThrowingStream<T, Error> { capturedCont = $0 }
         lock.lock()
         consumers.append((id: id, cont: capturedCont))
-        if upstreamTask == nil { upstreamTask = startUpstreamTask() }
+        if upstreamTask == nil {
+            let generation = UUID()
+            upstreamGeneration = generation
+            upstreamTask = startUpstreamTask(generation: generation)
+        }
         lock.unlock()
         capturedCont.onTermination = { [weak self] _ in self?.remove(id: id) }
         return stream
@@ -119,7 +124,7 @@ final class MulticastAsyncStream<T>: @unchecked Sendable {
     func finish(throwing error: Error) {
         lock.lock()
         let current = consumers; consumers.removeAll()
-        let task = upstreamTask; upstreamTask = nil
+        let task = upstreamTask; upstreamTask = nil; upstreamGeneration = nil
         lock.unlock()
         task?.cancel()
         current.forEach { $0.cont.finish(throwing: error) }
@@ -129,32 +134,35 @@ final class MulticastAsyncStream<T>: @unchecked Sendable {
 
     private func remove(id: UUID) {
         lock.lock()
+        guard consumers.contains(where: { $0.id == id }) else { lock.unlock(); return }
         consumers.removeAll { $0.id == id }
         let shouldCancel = consumers.isEmpty
         let task = shouldCancel ? upstreamTask : nil
-        if shouldCancel { upstreamTask = nil }
+        if shouldCancel { upstreamTask = nil; upstreamGeneration = nil }
         lock.unlock()
         task?.cancel()
     }
 
-    private func startUpstreamTask() -> Task<Void, Never> {
+    private func startUpstreamTask(generation: UUID) -> Task<Void, Never> {
         Task { [weak self] in
             guard let self else { return }
+            guard !Task.isCancelled else { return }
             do {
                 for try await value in self.makeUpstream() {
                     self.lock.lock()
-                    let current = self.consumers
+                    let current = self.upstreamGeneration == generation ? self.consumers : []
                     self.lock.unlock()
                     current.forEach { $0.cont.yield(value) }
                 }
                 self.lock.lock()
-                let current = self.consumers; self.consumers.removeAll(); self.upstreamTask = nil
+                guard self.upstreamGeneration == generation else { self.lock.unlock(); return }
+                let current = self.consumers; self.consumers.removeAll(); self.upstreamTask = nil; self.upstreamGeneration = nil
                 self.lock.unlock()
                 current.forEach { $0.cont.finish() }
             } catch {
-                guard !(error is CancellationError) else { return }
                 self.lock.lock()
-                let current = self.consumers; self.consumers.removeAll(); self.upstreamTask = nil
+                guard self.upstreamGeneration == generation else { self.lock.unlock(); return }
+                let current = self.consumers; self.consumers.removeAll(); self.upstreamTask = nil; self.upstreamGeneration = nil
                 self.lock.unlock()
                 current.forEach { $0.cont.finish(throwing: error) }
             }

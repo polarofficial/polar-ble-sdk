@@ -31,7 +31,7 @@ enum OnlineStreamLogic {
         streaming ? "STOP STREAMING" : "START STREAMING"
     }
 
-    static func isButtonEnabled(streaming: Bool, hasSelection: Bool) -> Bool {
-        streaming || hasSelection
+    static func isButtonEnabled(streaming: Bool, hasSelection: Bool, hrStopInProgress: Bool = false) -> Bool {
+        streaming || (hasSelection && !hrStopInProgress)
     }
 }

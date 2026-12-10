@@ -9,7 +9,7 @@ private let NRST_DIRECTORY = "NSTRESUL/"
 private let NRST_PROTO = "NSTRCONT.BPB"
 private let dateFormat: DateFormatter = {
     let formatter = DateFormatter()
-    formatter.dateFormat = "yyyyMMdd±hh:mm"
+    formatter.dateFormat = "yyyyMMdd"
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.timeZone = TimeZone.current
     return formatter
@@ -18,34 +18,56 @@ private let TAG = "PolarSleepUtils"
 
 internal class PolarSleepUtils {
 
-    /// Reads a date's sleep data, retrying on transient failures with exponential backoff.
+    static func dayDirectoryName(for date: Date) -> String {
+        "\(dateFormat.string(from: date))/"
+    }
+
+    static func listDayDirectories(client: BlePsFtpClient) async throws -> Set<String> {
+        let operation = Protocol_PbPFtpOperation.with { $0.command = .get; $0.path = ARABICA_USER_ROOT_FOLDER }
+        let response = try await client.request(try operation.serializedBytes())
+        let directory = try Protocol_PbPFtpDirectory(serializedBytes: Data(response))
+        return Set(directory.entries.map(\.name))
+    }
+
+    static func isFileNotFound(_ error: Error) -> Bool {
+        guard case let BlePsFtpException.responseError(code) = error else { return false }
+        return code == Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue
+    }
+
+    /// Reads a date's sleep data, retrying primary read failures with exponential backoff.
     static func readSleepFromDayDirectory(
         client: BlePsFtpClient,
         date: Date,
         maxAttempts: Int = 3,
-        baseRetryDelayMs: UInt64 = 500
+        baseRetryDelayMs: UInt64 = 500,
+        sleepForRetry: (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
     ) async throws -> PolarSleepData.PolarSleepAnalysisResult {
-        var lastError: Error!
-        for attempt in 1...max(maxAttempts, 1) {
+        var attempt = 1
+        let result: PolarSleepData.PolarSleepAnalysisResult
+        while true {
+            try Task.checkCancellation()
             do {
-                var result = try await readSleepData(client: client, date: date)
-                result = try await readSleepSkinTemperatureResult(client: client, date: date, sleepAnalysisResult: result)
-                return result
+                result = try await readSleepData(client: client, date: date)
+                break
             } catch {
-                lastError = error
-                guard attempt < maxAttempts else { break }
+                try Task.checkCancellation()
+                if error is CancellationError || isFileNotFound(error) || attempt >= maxAttempts {
+                    throw error
+                }
                 let delayMs = baseRetryDelayMs << (attempt - 1) // 1x, 2x, 4x, ... of the base delay
                 BleLogger.error(TAG, "readSleepFromDayDirectory failed for date \(date) on attempt \(attempt)/\(maxAttempts), retrying in \(delayMs)ms: \(error)")
-                try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
+                try await sleepForRetry(delayMs * 1_000_000)
+                attempt += 1
             }
         }
-        throw lastError
+        try Task.checkCancellation()
+        return try await readSleepSkinTemperatureResult(client: client, date: date, sleepAnalysisResult: result)
     }
 
     static func readSleepData(client: BlePsFtpClient, date: Date) async throws -> PolarSleepData.PolarSleepAnalysisResult {
-        let dateString = dateFormat.string(from: date).components(separatedBy: "±").first ?? ""
-        BleLogger.trace(TAG, "readSleepFromDayDirectory: \(dateString)")
-        let sleepDataFilePath = "\(ARABICA_USER_ROOT_FOLDER)\(dateString)/\(SLEEP_DIRECTORY)\(SLEEP_PROTO)"
+        let dayDirectory = dayDirectoryName(for: date)
+        BleLogger.trace(TAG, "readSleepFromDayDirectory: \(dayDirectory)")
+        let sleepDataFilePath = "\(ARABICA_USER_ROOT_FOLDER)\(dayDirectory)\(SLEEP_DIRECTORY)\(SLEEP_PROTO)"
         let operation = Protocol_PbPFtpOperation.with { $0.command = .get; $0.path = sleepDataFilePath }
         do {
             let response = try await client.request(try operation.serializedBytes())
@@ -68,40 +90,33 @@ internal class PolarSleepUtils {
                 originalSleepRange: try PolarSleepData.fromPbOriginalSleepRange(pbOriginalSleepRange: proto.originalSleepRange)
             )
         } catch {
-            if let psFtpError = error as? BlePsFtpException,
-               case .responseError(let errorCode) = psFtpError,
-               errorCode == Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue {
+            if isFileNotFound(error) {
                 BleLogger.trace(TAG, "readSleepData() no sleep file at: \(sleepDataFilePath)")
-                return PolarSleepData.PolarSleepAnalysisResult(
-                    sleepStartTime: nil, sleepEndTime: nil, lastModified: nil, sleepGoalMinutes: nil,
-                    sleepWakePhases: nil, snoozeTime: nil, alarmTime: nil, sleepStartOffsetSeconds: nil,
-                    sleepEndOffsetSeconds: nil, userSleepRating: nil, deviceId: nil, batteryRanOut: nil,
-                    sleepCycles: nil, sleepResultDate: nil, originalSleepRange: nil
-                )
+            } else if !(error is CancellationError) {
+                BleLogger.error(TAG, "readSleepData() failed for path: \(sleepDataFilePath), error: \(error)")
             }
-            BleLogger.error(TAG, "readSleepData() failed for path: \(sleepDataFilePath), error: \(error)")
             throw error
         }
     }
 
     static func readSleepSkinTemperatureResult(client: BlePsFtpClient, date: Date, sleepAnalysisResult: PolarSleepData.PolarSleepAnalysisResult) async throws -> PolarSleepData.PolarSleepAnalysisResult {
-        let dateString = dateFormat.string(from: date).components(separatedBy: "±").first ?? ""
-        BleLogger.trace(TAG, "readSleepSkinTemperature: \(dateString)")
+        let dayDirectory = dayDirectoryName(for: date)
+        BleLogger.trace(TAG, "readSleepSkinTemperature: \(dayDirectory)")
         var result = sleepAnalysisResult
-        let filePath = "\(ARABICA_USER_ROOT_FOLDER)\(dateString)/\(NRST_DIRECTORY)\(NRST_PROTO)"
+        let filePath = "\(ARABICA_USER_ROOT_FOLDER)\(dayDirectory)\(NRST_DIRECTORY)\(NRST_PROTO)"
         let operation = Protocol_PbPFtpOperation.with { $0.command = .get; $0.path = filePath }
         do {
             let response = try await client.request(try operation.serializedBytes())
+            try Task.checkCancellation()
             let proto = try Data_PbSleepSkinTemperatureResult(serializedBytes: Data(response))
             result.sleepSkinTemperatureResult = try PolarSleepData.fromPbSleepTemperatureResult(pbSleepTemperatureResult: proto)
         } catch {
-            if let psFtpError = error as? BlePsFtpException,
-               case .responseError(let errorCode) = psFtpError,
-               errorCode == Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue {
+            try Task.checkCancellation()
+            if error is CancellationError { throw error }
+            if isFileNotFound(error) {
                 BleLogger.trace(TAG, "readSleepSkinTemperature() no temperature file at: \(filePath)")
             } else {
                 BleLogger.error(TAG, "readSleepSkinTemperature() failed for path: \(filePath), error: \(error)")
-                throw error
             }
         }
         return result

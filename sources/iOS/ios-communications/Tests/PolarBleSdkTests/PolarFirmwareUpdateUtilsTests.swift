@@ -43,7 +43,37 @@ class PolarFirmwareUpdateUtilsTests: XCTestCase {
         XCTAssertEqual(firmwareInfo?.deviceHardwareCode, expectedHardwareCode)
         XCTAssertEqual(mockClient.requestCalls.count, 1)
     }
-    
+
+    func testReadDeviceFirmwareInfo_retriesAfterTransportPacketLoss() async throws {
+        let response = Data_PbDeviceInfo.with {
+            $0.deviceVersion = .with { $0.major = 6; $0.minor = 2; $0.patch = 26 }
+            $0.hardwareCode = "007111787.01"
+        }
+        mockClient.requestReturnValues = [
+            .failure(BlePsFtpException.responseError(errorCode: BlePsFtpUtility.PFTP_AIR_PACKET_LOST_ERROR)),
+            .success(try response.serializedData())
+        ]
+
+        let info = await PolarFirmwareUpdateUtils.readDeviceFirmwareInfo(client: mockClient, deviceId: "123456")
+
+        XCTAssertEqual(info?.deviceFwVersion, "6.2.26")
+        XCTAssertEqual(info?.deviceHardwareCode, "007111787.01")
+        XCTAssertEqual(mockClient.requestCalls.count, 2)
+    }
+
+    func testReadDeviceFirmwareInfo_rejectsZeroVersionEvenWithHardwareCode() async throws {
+        let response = Data_PbDeviceInfo.with {
+            $0.deviceVersion = .with { $0.major = 0; $0.minor = 0; $0.patch = 0 }
+            $0.hardwareCode = "007111787.01"
+        }
+        mockClient.requestReturnValue = .success(try response.serializedData())
+
+        let info = await PolarFirmwareUpdateUtils.readDeviceFirmwareInfo(client: mockClient, deviceId: "123456")
+
+        XCTAssertNil(info)
+        XCTAssertEqual(mockClient.requestCalls.count, 1)
+    }
+
     func testIsAvailableFirmwareVersionHigher_shouldReturnTrue_whenCurrentVersionIsSmallerThanAvailableVersion() {
         XCTAssertTrue(
             PolarFirmwareUpdateUtils.isAvailableFirmwareVersionHigher(

@@ -136,9 +136,10 @@ open class BlePsFtpClient: BleGattClientBase, @unchecked Sendable {
     private var subscriberContinuations: [UUID: AsyncThrowingStream<PsFtpNotification, Error>.Continuation] = [:]
     private var broadcastLoopIsRunning = false
     
-    lazy var mtuOperationQueue:OperationQueue = {
-        var queue = OperationQueue()
-        queue.name = "PsFtpMtuQueue" + "_obj\( NSString(format: "%p", BleGattClientBase.address(o: self)) )"
+    // Lazy initialization is not thread-safe when requests first arrive concurrently.
+    let mtuOperationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "PsFtpMtuQueue"
         queue.maxConcurrentOperationCount = 1
         return queue
     }()
@@ -345,8 +346,9 @@ open class BlePsFtpClient: BleGattClientBase, @unchecked Sendable {
                 BleLogger.trace("Processed RFC76 message frame, sequence number: \(response.sequenceNumber), status: \(response.status)")
                 if response.sequenceNumber != sequenceNumber.getSeq() {
                     BleLogger.error("Sequence number mismatch: expected \(sequenceNumber.getSeq()), got \(response.sequenceNumber)")
-                    if response.status == BlePsFtpUtility.RFC76_STATUS_MORE && !packetLossDetected {
-                        packetLossDetected = true
+                    let shouldCancel = response.status == BlePsFtpUtility.RFC76_STATUS_MORE && !packetLossDetected
+                    packetLossDetected = true
+                    if shouldCancel {
                         do {
                             try self.sendMtuCancelPacket(canceled: canceled)
                             BleLogger.trace("MTU cancel packet sent successfully")
@@ -367,11 +369,15 @@ open class BlePsFtpClient: BleGattClientBase, @unchecked Sendable {
                         outputStream.append(response.payload)
                         break
                     case BlePsFtpUtility.RFC76_STATUS_ERROR_OR_RESPONSE:
-                        BleLogger.trace("RFC76 message response received with error code: \(String(describing: response.error))")
-                        return response.error ?? 0
+                        if packetLossDetected {
+                            throw BlePsFtpException.responseError(errorCode: BlePsFtpUtility.PFTP_AIR_PACKET_LOST_ERROR)
+                        }
+                        guard let error = response.error else { throw BlePsFtpException.protocolError }
+                        BleLogger.trace("RFC76 message response received with error code: \(error)")
+                        return error
                     default:
                         BleLogger.error("Unknown frame status: \(frameStatus)")
-                        break
+                        throw BlePsFtpException.protocolError
                     }
                 }else{
                     BleLogger.error("Next frame mismatch: expected \(next), got \(response.next)")
@@ -514,9 +520,9 @@ open class BlePsFtpClient: BleGattClientBase, @unchecked Sendable {
         }
         // A queued (not yet running) operation must not disturb the active transaction.
         activeMtuLock.lock()
-        let isActive = activeMtuOperation === operation
-        activeMtuLock.unlock()
-        if isActive {
+        defer { activeMtuLock.unlock() }
+        // Keep ownership stable while waking waiters; the next transaction shares these buffers.
+        if activeMtuOperation === operation {
             packetsWritten.signal()
             mtuInputQueue.removeAll()
         }

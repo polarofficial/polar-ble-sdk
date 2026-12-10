@@ -18,7 +18,7 @@ class PolarBleDeviceManager: ObservableObject {
     // Sharing ensures peripherals discovered during scan are in the same session
     // map that connectToDevice looks up — preventing "session not found" errors.
     private var api: PolarBleApi
-    
+
     private var h10ExerciseEntry: PolarExerciseEntry?
     private var searchDevicesTask: Task<Void, Never>? = nil
     
@@ -32,11 +32,17 @@ class PolarBleDeviceManager: ObservableObject {
     // so BLE power state changes (received only here) can be broadcast to all of them.
     private struct WeakManagerWrapper { weak var manager: PolarBleSdkManager? }
     private var allManagers: [WeakManagerWrapper] = []
+    private let firmwareDefaults: UserDefaults
+    private(set) var firmwareUpdateApiBaseUrl: String?
 
     /// `api` is injectable so tests can avoid creating a real `CBCentralManager`.
-    init(api: PolarBleApi? = nil) {
+    init(api: PolarBleApi? = nil, options: PolarBleSdkOptions = PolarBleSdkOptions(),
+         firmwareDefaults: UserDefaults = .standard) {
         self.api = api ?? PolarBleApiDefaultImpl.polarImplementation(
-            DispatchQueue.main, features: [], restoreIdentifier: "com.polar.PolarSensorDataCollector-iOS.scan")
+            DispatchQueue.main, features: [], restoreIdentifier: "com.polar.PolarSensorDataCollector-iOS.scan",
+            options: options)
+        self.firmwareDefaults = firmwareDefaults
+        self.firmwareUpdateApiBaseUrl = PolarBleSdkManager.restoreFirmwareUpdateApiBaseUrl(defaults: firmwareDefaults)
         self.isBluetoothOn = false
         self.api.polarFilter(true)
         // This is the single shared api instance, so this device manager is the sole
@@ -47,6 +53,16 @@ class PolarBleDeviceManager: ObservableObject {
         self.api.deviceInfoObserver = self
         self.api.powerStateObserver = self
         self.api.logger = self
+    }
+
+    func setFirmwareUpdateApiBaseUrl(_ input: String) throws {
+        let endpoint = try PolarBleSdkManager.saveFirmwareUpdateApiBaseUrl(input, defaults: firmwareDefaults)
+        guard firmwareUpdateApiBaseUrl != endpoint else { return }
+        firmwareUpdateApiBaseUrl = endpoint
+        allManagers.removeAll { $0.manager == nil }
+        for box in allManagers {
+            box.manager?.firmwareUpdateApiBaseUrlDidChange(endpoint)
+        }
     }
 
     /// Marks `manager` as the one that should own the next device connection whose id isn't yet known.

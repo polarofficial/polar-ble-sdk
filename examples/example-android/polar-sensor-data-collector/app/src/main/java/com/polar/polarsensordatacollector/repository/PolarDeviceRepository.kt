@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
 import android.util.Log
+import androidx.preference.PreferenceManager
 import com.polar.polarsensordatacollector.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.polar.androidcommunications.api.ble.model.DisInfo
@@ -27,7 +28,9 @@ import com.polar.sdk.api.PolarDeviceTelemetryType
 import com.polar.sdk.api.errors.PolarOperationNotSupported
 import com.polar.sdk.api.model.*
 import com.polar.sdk.api.model.activity.PolarStepsData
-import com.polar.sdk.api.model.sleep.PolarSleepData
+import com.polar.sdk.api.model.alarm.PolarAlarm
+import com.polar.sdk.api.model.alarm.PolarAlarmConfig
+import com.polar.sdk.api.model.sleep.PolarSleepFetchResult
 import com.polar.sdk.api.model.sleep.PolarSleepRecordingStatus
 import com.polar.sdk.impl.BDBleApiImpl
 import com.polar.sdk.api.model.PolarUserDeviceSettings
@@ -65,6 +68,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlin.time.ExperimentalTime
 import kotlin.time.measureTimedValue
 
@@ -151,7 +155,12 @@ class PolarDeviceRepository @Inject constructor(
 ) : PolarBleApiCallback() {
     companion object {
         private const val TAG = "PhoneStatusRepository"
+        private const val FIRMWARE_UPDATE_API_BASE_URL = "firmware_update_api_base_url"
     }
+
+    private val preferences = PreferenceManager.getDefaultSharedPreferences(context)
+    val firmwareUpdateApiBaseUrl: String?
+        get() = preferences.getString(FIRMWARE_UPDATE_API_BASE_URL, null)?.let(::normalizeFmaBaseUrl)
 
     private val _polarBleSdkVersion: MutableStateFlow<String> = MutableStateFlow("")
     val polarBleSdkVersion: StateFlow<String> = _polarBleSdkVersion.asStateFlow()
@@ -210,6 +219,8 @@ class PolarDeviceRepository @Inject constructor(
 
     private val _deviceChargingStates = MutableStateFlow<Map<String, ChargeState>>(emptyMap())
     val deviceChargingStates: StateFlow<Map<String, ChargeState>> = _deviceChargingStates.asStateFlow()
+    private val _devicePowerSources = MutableStateFlow<Map<String, PowerSourcesState>>(emptyMap())
+    val devicePowerSources: StateFlow<Map<String, PowerSourcesState>> = _devicePowerSources.asStateFlow()
 
     private val _isOfflineRecordingSecurityEnabled: MutableStateFlow<Boolean> =
         MutableStateFlow(false)
@@ -665,6 +676,7 @@ class PolarDeviceRepository @Inject constructor(
     private fun handleDeviceDisconnected(polarDeviceInfo: PolarDeviceInfo) {
         connectedDeviceIds.remove(polarDeviceInfo.deviceId)
         _deviceChargingStates.update { it - polarDeviceInfo.deviceId }
+        _devicePowerSources.update { it - polarDeviceInfo.deviceId }
         _deviceConnectionStatus.update {
             DeviceConnectionState.DeviceNotConnected(
                 identifier = polarDeviceInfo.deviceId
@@ -727,6 +739,7 @@ class PolarDeviceRepository @Inject constructor(
     }
 
     override fun powerSourcesStateReceived(identifier: String, powerSourcesState: PowerSourcesState) {
+        _devicePowerSources.update { it + (identifier to powerSourcesState) }
         _deviceInformation.update {
             it.copy(identifier = identifier, powerSourcesState = powerSourcesState)
         }
@@ -1053,8 +1066,29 @@ class PolarDeviceRepository @Inject constructor(
         return api.observeDeviceToHostNotifications(identifier)
     }
 
+    private fun normalizeFmaBaseUrl(baseUrl: String): String? {
+        val url = baseUrl.toHttpUrlOrNull() ?: return null
+        if (!url.isHttps || url.encodedUsername.isNotEmpty() || url.encodedPassword.isNotEmpty() ||
+            url.encodedQuery != null || url.encodedFragment != null
+        ) return null
+        return (if (url.encodedPath.endsWith('/')) url else url.newBuilder().addPathSegment("").build()).toString()
+    }
+
+    fun setFirmwareUpdateApiBaseUrl(baseUrl: String?): Boolean {
+        val normalized = baseUrl?.let { requireNotNull(normalizeFmaBaseUrl(it)) { "Invalid HTTPS FMA base URL" } }
+        if (normalized == firmwareUpdateApiBaseUrl) return false
+        preferences.edit().putString(FIRMWARE_UPDATE_API_BASE_URL, normalized).apply()
+        return true
+    }
+
     fun doFirmwareUpdate(identifier: String, firmwareUrl: String = ""): Flow<FirmwareUpdateStatus> {
-        return api.updateFirmware(identifier, firmwareUrl)
+        val customFmaUrl = firmwareUpdateApiBaseUrl
+        val update = when {
+            firmwareUrl.isNotBlank() -> api.updateFirmware(identifier, firmwareUrl)
+            customFmaUrl != null -> api.updateFirmwareWithFma(identifier, customFmaUrl)
+            else -> api.updateFirmware(identifier)
+        }
+        return update
             .onStart {
                 Log.d(TAG, "Firmware update started for device: $identifier")
                 firmwareUpdatingDevices.add(identifier)
@@ -1068,7 +1102,10 @@ class PolarDeviceRepository @Inject constructor(
     }
 
     fun checkFirmwareUpdate(identifier: String): Flow<CheckFirmwareUpdateStatus> {
-        return api.checkFirmwareUpdate(identifier)
+        val customFmaUrl = firmwareUpdateApiBaseUrl
+        val check = if (customFmaUrl == null) api.checkFirmwareUpdate(identifier)
+        else api.checkFirmwareUpdate(identifier, customFmaUrl)
+        return check
             .catch { throwable ->
                 Log.e(TAG, "Error checking firmware update for device: $identifier", throwable)
                 throw throwable
@@ -1243,6 +1280,9 @@ class PolarDeviceRepository @Inject constructor(
         getSensorInitiatedSecurityMode(identifier)
     }
 
+    suspend fun setSecurityMode(identifier: String, secure: Boolean) =
+        withContext(Dispatchers.IO) { api.setSecurityMode(identifier, secure) }
+
     suspend fun toggleSecurity(identifier: String, enable: Boolean) = withContext(Dispatchers.IO) {
         Log.d(TAG, "Toggled security to $enable")
 
@@ -1279,6 +1319,44 @@ class PolarDeviceRepository @Inject constructor(
         }
     }
 
+    suspend fun isAlarmApiAvailable(identifier: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            api.listRestApiServices(identifier).pathsForServices.values.any { it.substringAfterLast('/') == "ALARM.API" }
+        } catch (e: Exception) {
+            Log.w(TAG, "Alarm API availability check failed: ${e.message}")
+            false
+        }
+    }
+
+    fun observeAlarms(identifier: String): Flow<List<PolarAlarm>> = api.observeAlarms(identifier)
+
+    suspend fun addAlarm(identifier: String, alarm: PolarAlarmConfig): ResultOfRequest<Nothing> = withContext(Dispatchers.IO) {
+        try {
+            api.addAlarm(identifier, alarm)
+            ResultOfRequest.Success()
+        } catch (e: Exception) {
+            ResultOfRequest.Failure(e.message.toString(), e)
+        }
+    }
+
+    suspend fun editAlarm(identifier: String, id: Int, alarm: PolarAlarmConfig): ResultOfRequest<Nothing> = withContext(Dispatchers.IO) {
+        try {
+            api.editAlarm(identifier, id, alarm)
+            ResultOfRequest.Success()
+        } catch (e: Exception) {
+            ResultOfRequest.Failure(e.message.toString(), e)
+        }
+    }
+
+    suspend fun removeAlarm(identifier: String, id: Int): ResultOfRequest<Nothing> = withContext(Dispatchers.IO) {
+        try {
+            api.removeAlarm(identifier, id)
+            ResultOfRequest.Success()
+        } catch (e: Exception) {
+            ResultOfRequest.Failure(e.message.toString(), e)
+        }
+    }
+
     fun observeSleepRecordingStatus(identifier: String): Flow<PolarSleepRecordingStatus> {
         return api.observeSleepRecordingStatus(identifier).map { it.last() }
     }
@@ -1305,9 +1383,11 @@ class PolarDeviceRepository @Inject constructor(
         }
     }
 
-    suspend fun getSleepData(identifier: String, from: LocalDate, to: LocalDate): ResultOfRequest<List<PolarSleepData>> = withContext(Dispatchers.IO) {
+    suspend fun getSleepResults(identifier: String, from: LocalDate, to: LocalDate): ResultOfRequest<List<PolarSleepFetchResult>> = withContext(Dispatchers.IO) {
         return@withContext try {
-            ResultOfRequest.Success(apiCallSerializer.serialize(identifier) { api.getSleep(identifier, from, to) })
+            ResultOfRequest.Success(apiCallSerializer.serialize(identifier) { api.getSleepResults(identifier, from, to) })
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ResultOfRequest.Failure(e.message.toString(), e)
         }

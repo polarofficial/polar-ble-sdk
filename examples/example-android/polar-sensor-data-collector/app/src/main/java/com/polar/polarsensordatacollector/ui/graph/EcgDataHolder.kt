@@ -20,6 +20,8 @@ object EcgDataHolder {
 
     private val ecgSamplesList = ArrayDeque<EcgSample>(ECG_BUFFER_SIZE + 1)
 
+    // Callers use many threads. Lock to protect the buffer.
+    @Synchronized
     fun updateEcg(voltage: Int) {
         ecgSamplesList.addLast(EcgSample(voltage))
         if (ecgSamplesList.size > ECG_BUFFER_SIZE) ecgSamplesList.removeFirst()
@@ -29,6 +31,7 @@ object EcgDataHolder {
         )
     }
 
+    @Synchronized
     fun clear() {
         ecgSamplesList.clear()
         _ecgState.value = EcgState()

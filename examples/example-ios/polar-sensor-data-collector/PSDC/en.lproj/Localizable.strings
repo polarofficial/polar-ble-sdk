@@ -3,8 +3,66 @@
 */
 
 "APP_NAME" = "PSDC";
+"appSettings.title" = "App settings";
+"appSettings.done" = "Done";
+"appSettings.heartRate" = "Heart rate";
+"appSettings.automaticHr" = "Automatic HR notifications";
+"appSettings.automaticHr.help" = "When off, HR notifications are enabled only for active HR streams and automatic HR callbacks are disabled. Applies to all devices.";
+"appSettings.restart.activeOn" = "Restart required. Currently on. Fully close the app from the app switcher and reopen it to apply. Closing the app interrupts active sessions.";
+"appSettings.restart.activeOff" = "Restart required. Currently off. Fully close the app from the app switcher and reopen it to apply. Closing the app interrupts active sessions.";
 
 "online.hr.chargerWarning" = "Device connected to charger. HR streaming may be interrupted.";
+"online.hr.reconnecting" = "Waiting to resume HR streaming after reconnecting.";
+"online.hr.stopping" = "Stopping HR streaming.";
+"online.hr.reconnectUnavailable" = "HR streaming could not resume because heart rate is not ready.";
+
+"common.close" = "Close";
+"common.ok" = "OK";
+"common.cancel" = "Cancel";
+"common.save" = "Save";
+
+"alarm.title" = "Device alarms";
+"device.settings.configureAlarms" = "Configure Device Alarms";
+"alarm.loading" = "Reading alarms from device…";
+"alarm.empty" = "No alarms set";
+"alarm.edit" = "Edit";
+"alarm.remove" = "Remove";
+"alarm.add" = "Add alarm";
+"alarm.editor.title" = "Alarm";
+"alarm.time" = "Time";
+"alarm.enabled" = "Enabled";
+"alarm.repeat" = "Repeat";
+"alarm.repeat.once" = "Once";
+"alarm.repeat.daily" = "Daily";
+"alarm.repeat.selectedDays" = "Selected days";
+"alarm.selectDay" = "Select at least one day";
+"alarm.state.off" = " (off)";
+"alarm.summary" = "%1$@  %2$@%3$@";
+"alarm.weekday.monday" = "Monday";
+"alarm.weekday.tuesday" = "Tuesday";
+"alarm.weekday.wednesday" = "Wednesday";
+"alarm.weekday.thursday" = "Thursday";
+"alarm.weekday.friday" = "Friday";
+"alarm.weekday.saturday" = "Saturday";
+"alarm.weekday.sunday" = "Sunday";
+"alarm.weekday.short.monday" = "Mon";
+"alarm.weekday.short.tuesday" = "Tue";
+"alarm.weekday.short.wednesday" = "Wed";
+"alarm.weekday.short.thursday" = "Thu";
+"alarm.weekday.short.friday" = "Fri";
+"alarm.weekday.short.saturday" = "Sat";
+"alarm.weekday.short.sunday" = "Sun";
+"alarm.error.read.title" = "Cannot read device alarms";
+"alarm.error.add.title" = "Cannot add alarm";
+"alarm.error.edit.title" = "Cannot edit alarm";
+"alarm.error.remove.title" = "Cannot remove alarm";
+"alarm.error.unsupported" = "The device does not support alarms";
+"alarm.error.serviceNotFound" = "Required service was not found on device.";
+"alarm.error.deviceNotFound" = "Device session not found. Reconnect the device and try again.";
+"alarm.error.disconnected" = "Device is not connected.";
+"alarm.error.invalid" = "Invalid alarm.";
+"alarm.error.timeout" = "Operation timed out.";
+"alarm.error.device" = "Device operation failed.";
 
 "exercise.title" = "Exercise";
 "exercise.sportProfile" = "Sport profile (optional)";

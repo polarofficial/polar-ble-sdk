@@ -1,7 +1,14 @@
 package com.polar.androidcommunications.api.ble.model.gatt
 
 import io.mockk.MockKAnnotations
+import com.polar.androidcommunications.api.ble.exceptions.BleDisconnected
+import io.mockk.every
 import io.mockk.impl.annotations.MockK
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -76,5 +83,72 @@ class BleGattBaseTest {
 
         assertTrue(bleGattBase.containsNotifyCharacteristic(someBleCharacteristicToKeepUUID))
         assertTrue(bleGattBase.containsCharacteristic(someBleCharacteristicToKeepUUID))
+    }
+
+    @Test
+    fun waitServiceDiscovered_returns_whenServiceAlreadyDiscovered() = runBlocking {
+        // Arrange
+        every { mockGattTxInterface.isConnected() } returns true
+        bleGattBase.setServiceDiscovered(true)
+
+        // Act & Assert
+        withTimeout(5_000) { bleGattBase.waitServiceDiscovered(true) }
+    }
+
+    @Test
+    fun waitServiceDiscovered_returns_whenServiceDiscoveredWhileWaiting() = runBlocking {
+        // Arrange
+        val waiting = CompletableDeferred<Unit>()
+        every { mockGattTxInterface.isConnected() } answers {
+            waiting.complete(Unit)
+            true
+        }
+
+        // Act
+        val result = async(Dispatchers.Default) { bleGattBase.waitServiceDiscovered(true) }
+        waiting.await()
+        bleGattBase.setServiceDiscovered(true)
+
+        // Assert
+        withTimeout(5_000) { result.await() }
+    }
+
+    @Test(expected = BleDisconnected::class)
+    fun waitServiceDiscovered_throwsDisconnected_whenNotConnected() = runBlocking {
+        // Arrange
+        every { mockGattTxInterface.isConnected() } returns false
+
+        // Act
+        bleGattBase.waitServiceDiscovered(true)
+    }
+
+    @Test(expected = BleDisconnected::class)
+    fun waitServiceDiscovered_throwsDisconnected_whenResetWhileWaiting() = runBlocking {
+        // Arrange
+        every { mockGattTxInterface.isConnected() } returns true
+        val insideMonitor = CompletableDeferred<Unit>()
+        var calls = 0
+        every { mockGattTxInterface.isConnected() } answers {
+            // The second call happens inside the monitor, right before the wait starts.
+            if (++calls == 2) insideMonitor.complete(Unit)
+            true
+        }
+        val result = async(Dispatchers.Default) { bleGattBase.waitServiceDiscovered(true, 0) }
+        insideMonitor.await()
+
+        // Act
+        bleGattBase.reset()
+
+        // Assert
+        withTimeout(5_000) { result.await() }
+    }
+
+    @Test(expected = BleDisconnected::class)
+    fun waitServiceDiscovered_throwsDisconnected_whenTimeoutExpires() = runBlocking {
+        // Arrange
+        every { mockGattTxInterface.isConnected() } returns true
+
+        // Act
+        bleGattBase.waitServiceDiscovered(true, 50)
     }
 }

@@ -17,7 +17,7 @@
     <a title="PolarFirmwareUpdateApi Protocol Reference"></a>
     <header>
       <div class="content-wrapper">
-        <p><a href="../index.html">PolarBleSdk 9.0.0 Docs</a> (43% documented)</p>
+        <p><a href="../index.html">PolarBleSdk 9.1.0 Docs</a> (45% documented)</p>
         <p class="header-right"><a href="https://github.com/polarofficial/polar-ble-sdk"><img src="../img/gh.png" alt="GitHub"/>View on GitHub</a></p>
         <div class="header-right">
           <form role="search" action="../search.json">
@@ -134,6 +134,9 @@
                 <a href="../Global%20Variables.html#/s:11PolarBleSdk25DEVICE_SETTINGS_FILE_PATHSSvp">DEVICE_SETTINGS_FILE_PATH</a>
               </li>
               <li class="nav-group-task">
+                <a href="../Global%20Variables.html#/s:11PolarBleSdk21POLAR_ALARM_MAX_COUNTSivp">POLAR_ALARM_MAX_COUNT</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="../Global%20Variables.html#/s:11PolarBleSdk25SENSOR_SETTINGS_FILE_PATHSSvp">SENSOR_SETTINGS_FILE_PATH</a>
               </li>
               <li class="nav-group-task">
@@ -166,6 +169,12 @@
                 <a href="../Enums/PolarActivityDataType.html">PolarActivityDataType</a>
               </li>
               <li class="nav-group-task">
+                <a href="../Enums/PolarAlarmRepeat.html">PolarAlarmRepeat</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Enums/PolarAlarmWeekday.html">PolarAlarmWeekday</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="../Enums/PolarBleDeviceCommand.html">PolarBleDeviceCommand</a>
               </li>
               <li class="nav-group-task">
@@ -196,6 +205,9 @@
                 <a href="../Enums/PolarErrors.html">PolarErrors</a>
               </li>
               <li class="nav-group-task">
+                <a href="../Enums/PolarErrors/SecurityModeWriteFailure.html">– SecurityModeWriteFailure</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="../Enums/PolarExerciseDataTypes.html">PolarExerciseDataTypes</a>
               </li>
               <li class="nav-group-task">
@@ -221,6 +233,9 @@
               </li>
               <li class="nav-group-task">
                 <a href="../Enums/PolarReadinessForSpeedAndStrengthTraining.html">PolarReadinessForSpeedAndStrengthTraining</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Enums/PolarSleepFetchResult.html">PolarSleepFetchResult</a>
               </li>
               <li class="nav-group-task">
                 <a href="../Enums/PolarSleepRecordingStatus.html">PolarSleepRecordingStatus</a>
@@ -258,6 +273,9 @@
             <ul class="nav-group-tasks">
               <li class="nav-group-task">
                 <a href="../Protocols/PolarActivityApi.html">PolarActivityApi</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Protocols/PolarAlarmApi.html">PolarAlarmApi</a>
               </li>
               <li class="nav-group-task">
                 <a href="../Protocols/PolarBleApi.html">PolarBleApi</a>
@@ -400,7 +418,16 @@
                 <a href="../Structs.html#/s:11PolarBleSdk0A19ActivityGoalSummaryV">PolarActivityGoalSummary</a>
               </li>
               <li class="nav-group-task">
+                <a href="../Structs/PolarAlarm.html">PolarAlarm</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Structs/PolarAlarmConfig.html">PolarAlarmConfig</a>
+              </li>
+              <li class="nav-group-task">
                 <a href="../Structs/PolarBleDisconnectInfo.html">PolarBleDisconnectInfo</a>
+              </li>
+              <li class="nav-group-task">
+                <a href="../Structs/PolarBleSdkOptions.html">PolarBleSdkOptions</a>
               </li>
               <li class="nav-group-task">
                 <a href="../Structs/PolarCaloriesData.html">PolarCaloriesData</a>
@@ -430,7 +457,7 @@
                 <a href="../Structs/PolarDeviceRestApiServiceDescription.html">PolarDeviceRestApiServiceDescription</a>
               </li>
               <li class="nav-group-task">
-                <a href="../Structs.html#/s:11PolarBleSdk0A21DeviceRestApiServicesV">PolarDeviceRestApiServices</a>
+                <a href="../Structs/PolarDeviceRestApiServices.html">PolarDeviceRestApiServices</a>
               </li>
               <li class="nav-group-task">
                 <a href="../Structs/PolarDiskSpaceData.html">PolarDiskSpaceData</a>
@@ -603,7 +630,7 @@
                     <section class="section">
                       <div class="pointer"></div>
                       <div class="abstract">
-                        <p>Checks firmware update to given device.</p>
+                        <p>Checks for a firmware update using the Polar production server.</p>
 <div class="aside aside-requires">
     <p class="aside-title">Requires</p>
     Requires SDK feature(s): <code><a href="../Enums/PolarBleSdkFeature.html#/s:11PolarBleSdk0abC7FeatureO29feature_polar_firmware_updateyA2CmF">PolarBleSdkFeature.feature_polar_firmware_update</a></code>
@@ -648,6 +675,69 @@
                 <li class="item">
                   <div>
                     <code>
+                    <a name="/s:11PolarBleSdk0A17FirmwareUpdateApiP05checkdE0_10fmaBaseURLScsyAA05CheckdE6StatusOs5Error_pGSS_SStKF"></a>
+                    <a name="//apple_ref/swift/Method/checkFirmwareUpdate(_:fmaBaseURL:)" class="dashAnchor"></a>
+                    <a class="token" href="#/s:11PolarBleSdk0A17FirmwareUpdateApiP05checkdE0_10fmaBaseURLScsyAA05CheckdE6StatusOs5Error_pGSS_SStKF">checkFirmwareUpdate(_:<wbr>fmaBaseURL:<wbr>)</a>
+                    </code>
+                  </div>
+                  <div class="height-container">
+                    <div class="pointer-container"></div>
+                    <section class="section">
+                      <div class="pointer"></div>
+                      <div class="abstract">
+                        <p>Checks for a firmware update using a custom Firmware Management API (FMA) for this call only.</p>
+<div class="aside aside-throws">
+    <p class="aside-title">Throws</p>
+    <code>PolarErrors.invalidArgument</code> for invalid URLs or URLs with credentials, a query, or a fragment.
+
+</div>
+
+                      </div>
+                      <div class="declaration">
+                        <h4>Declaration</h4>
+                        <div class="language">
+                          <p class="aside-title">Swift</p>
+                          <pre class="highlight swift"><code><span class="kd">func</span> <span class="nf">checkFirmwareUpdate</span><span class="p">(</span><span class="n">_</span> <span class="nv">identifier</span><span class="p">:</span> <span class="kt">String</span><span class="p">,</span> <span class="nv">fmaBaseURL</span><span class="p">:</span> <span class="kt">String</span><span class="p">)</span> <span class="k">throws</span> <span class="o">-&gt;</span> <span class="kt">AsyncThrowingStream</span><span class="o">&lt;</span><span class="kt"><a href="../Enums/CheckFirmwareUpdateStatus.html">CheckFirmwareUpdateStatus</a></span><span class="p">,</span> <span class="kt">Error</span><span class="o">&gt;</span></code></pre>
+
+                        </div>
+                      </div>
+                      <div>
+                        <h4>Parameters</h4>
+                        <table class="graybox">
+                          <tbody>
+                            <tr>
+                              <td>
+                                <code>
+                                <em>identifier</em>
+                                </code>
+                              </td>
+                              <td>
+                                <div>
+                                  <p>Polar device ID or BT address.</p>
+                                </div>
+                              </td>
+                            </tr>
+                            <tr>
+                              <td>
+                                <code>
+                                <em>fmaBaseURL</em>
+                                </code>
+                              </td>
+                              <td>
+                                <div>
+                                  <p>HTTPS base URL, optionally with a path prefix. The SDK appends <code>api/v1/firmware-update/check</code>.</p>
+                                </div>
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+                  </div>
+                </li>
+                <li class="item">
+                  <div>
+                    <code>
                     <a name="/s:11PolarBleSdk0A17FirmwareUpdateApiP06updateD0yScsyAA0dE6StatusOs5Error_pGSSF"></a>
                     <a name="//apple_ref/swift/Method/updateFirmware(_:)" class="dashAnchor"></a>
                     <a class="token" href="#/s:11PolarBleSdk0A17FirmwareUpdateApiP06updateD0yScsyAA0dE6StatusOs5Error_pGSSF">updateFirmware(_:<wbr>)</a>
@@ -658,7 +748,7 @@
                     <section class="section">
                       <div class="pointer"></div>
                       <div class="abstract">
-                        <p>Updates firmware to given device.</p>
+                        <p>Updates firmware using package discovery through the Polar production server.</p>
 <div class="aside aside-requires">
     <p class="aside-title">Requires</p>
     Requires SDK feature(s): <code><a href="../Enums/PolarBleSdkFeature.html#/s:11PolarBleSdk0abC7FeatureO29feature_polar_firmware_updateyA2CmF">PolarBleSdkFeature.feature_polar_firmware_update</a></code>
@@ -696,6 +786,69 @@
                       <div>
                         <h4>Return Value</h4>
                         <p>Publisher emitting status of firmware update</p>
+                      </div>
+                    </section>
+                  </div>
+                </li>
+                <li class="item">
+                  <div>
+                    <code>
+                    <a name="/s:11PolarBleSdk0A17FirmwareUpdateApiP06updateD0_10fmaBaseURLScsyAA0dE6StatusOs5Error_pGSS_SStKF"></a>
+                    <a name="//apple_ref/swift/Method/updateFirmware(_:fmaBaseURL:)" class="dashAnchor"></a>
+                    <a class="token" href="#/s:11PolarBleSdk0A17FirmwareUpdateApiP06updateD0_10fmaBaseURLScsyAA0dE6StatusOs5Error_pGSS_SStKF">updateFirmware(_:<wbr>fmaBaseURL:<wbr>)</a>
+                    </code>
+                  </div>
+                  <div class="height-container">
+                    <div class="pointer-container"></div>
+                    <section class="section">
+                      <div class="pointer"></div>
+                      <div class="abstract">
+                        <p>Updates firmware using package discovery through a custom FMA for this call only.</p>
+<div class="aside aside-throws">
+    <p class="aside-title">Throws</p>
+    <code>PolarErrors.invalidArgument</code> for invalid URLs or URLs with credentials, a query, or a fragment.
+
+</div>
+
+                      </div>
+                      <div class="declaration">
+                        <h4>Declaration</h4>
+                        <div class="language">
+                          <p class="aside-title">Swift</p>
+                          <pre class="highlight swift"><code><span class="kd">func</span> <span class="nf">updateFirmware</span><span class="p">(</span><span class="n">_</span> <span class="nv">identifier</span><span class="p">:</span> <span class="kt">String</span><span class="p">,</span> <span class="nv">fmaBaseURL</span><span class="p">:</span> <span class="kt">String</span><span class="p">)</span> <span class="k">throws</span> <span class="o">-&gt;</span> <span class="kt">AsyncThrowingStream</span><span class="o">&lt;</span><span class="kt"><a href="../Enums/FirmwareUpdateStatus.html">FirmwareUpdateStatus</a></span><span class="p">,</span> <span class="kt">Error</span><span class="o">&gt;</span></code></pre>
+
+                        </div>
+                      </div>
+                      <div>
+                        <h4>Parameters</h4>
+                        <table class="graybox">
+                          <tbody>
+                            <tr>
+                              <td>
+                                <code>
+                                <em>identifier</em>
+                                </code>
+                              </td>
+                              <td>
+                                <div>
+                                  <p>Polar device ID or BT address.</p>
+                                </div>
+                              </td>
+                            </tr>
+                            <tr>
+                              <td>
+                                <code>
+                                <em>fmaBaseURL</em>
+                                </code>
+                              </td>
+                              <td>
+                                <div>
+                                  <p>HTTPS base URL, optionally with a path prefix, not a firmware package URL.</p>
+                                </div>
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
                       </div>
                     </section>
                   </div>
@@ -772,7 +925,7 @@
           </section>
         </section>
         <section id="footer">
-          <p>&copy; 2026 <a class="link" href="" target="_blank" rel="external noopener">Polar Electro Oy</a>. All rights reserved. (Last updated: 2026-11-26)</p>
+          <p>&copy; 2026 <a class="link" href="" target="_blank" rel="external noopener">Polar Electro Oy</a>. All rights reserved. (Last updated: 2026-12-10)</p>
           <p>Generated by <a class="link" href="https://github.com/realm/jazzy" target="_blank" rel="external noopener">jazzy ♪♫ v0.15.3</a>, a <a class="link" href="https://realm.io" target="_blank" rel="external noopener">Realm</a> project.</p>
         </section>
       </article>

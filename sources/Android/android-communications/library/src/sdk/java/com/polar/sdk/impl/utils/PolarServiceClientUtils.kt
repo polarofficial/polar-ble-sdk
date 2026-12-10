@@ -23,9 +23,13 @@ import java.util.UUID
 internal object PolarServiceClientUtils {
 
     @Throws(Throwable::class)
-    internal fun sessionHrClientReady(identifier: String, listener: BleDeviceListener?): BleDeviceSession {
+    internal fun sessionHrClientReady(identifier: String, listener: BleDeviceListener?, requireNotifications: Boolean = true): BleDeviceSession {
         val session = sessionServiceReady(identifier, HR_SERVICE, listener)
         val client = session.fetchClient(HR_SERVICE) as BleHrClient? ?: throw PolarServiceNotAvailable()
+        if (!requireNotifications) {
+            if (HR_MEASUREMENT in client.getAvailableCharacteristics()) return session
+            throw PolarServiceNotAvailable()
+        }
         val hrMeasurementChr = client.getNotificationAtomicInteger(HR_MEASUREMENT)
         if (hrMeasurementChr != null && hrMeasurementChr.get() == BleGattBase.ATT_SUCCESS) {
             return session

@@ -14,6 +14,7 @@ import com.polar.polarsensordatacollector.ui.utils.MessageUiState
 import com.polar.sdk.api.model.FirmwareUpdateStatus
 import com.polar.sdk.api.model.CheckFirmwareUpdateStatus
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,6 +69,11 @@ data class SdkModeUiState(
 data class SecurityUiState(
     val isAvailable: Boolean = false,
     val isEnabled: Boolean = false,
+    val isLoading: Boolean = false
+)
+
+data class DeviceSecurityModeUiState(
+    val secure: Boolean? = null,
     val isLoading: Boolean = false
 )
 
@@ -136,6 +142,9 @@ internal class DeviceSettingsViewModel @Inject constructor(
     private val _uiSecurityState: MutableStateFlow<SecurityUiState> = MutableStateFlow(SecurityUiState())
     val uiSecurityState: StateFlow<SecurityUiState> = _uiSecurityState.asStateFlow()
 
+    private val _uiDeviceSecurityMode = MutableStateFlow(DeviceSecurityModeUiState())
+    val uiDeviceSecurityMode: StateFlow<DeviceSecurityModeUiState> = _uiDeviceSecurityMode.asStateFlow()
+
     private val _uiReadTimeStatus = MutableStateFlow<StatusReadTime>(StatusReadTime.Completed)
     val uiReadTimeStatus: StateFlow<StatusReadTime> = _uiReadTimeStatus.asStateFlow()
 
@@ -145,10 +154,18 @@ internal class DeviceSettingsViewModel @Inject constructor(
     private val _uiFirmwareUpdateStatus = MutableStateFlow<String>("")
     val uiFirmwareUpdateStatus: StateFlow<String> = _uiFirmwareUpdateStatus.asStateFlow()
 
+    private val _uiFirmwareUpdateInProgress = MutableStateFlow(false)
+    val uiFirmwareUpdateInProgress: StateFlow<Boolean> = _uiFirmwareUpdateInProgress.asStateFlow()
+
     private val _uiCheckFirmwareUpdateStatus = MutableStateFlow<CheckFirmwareUpdateStatus>(
         CheckFirmwareUpdateStatus.CheckFwUpdateNotAvailable("Initial state")
     )
     val uiCheckFirmwareUpdateStatus: StateFlow<CheckFirmwareUpdateStatus> = _uiCheckFirmwareUpdateStatus.asStateFlow()
+    private var firmwareCheckJob: Job? = null
+    private var firmwareUpdateJob: Job? = null
+
+    val currentFirmwareUpdateApiBaseUrl: String?
+        get() = polarDeviceStreamingRepository.firmwareUpdateApiBaseUrl
 
     private var _currentDeviceUserLocationIndex = MutableStateFlow<Int>(0)
 
@@ -338,6 +355,12 @@ internal class DeviceSettingsViewModel @Inject constructor(
         context.startActivity(intent)
     }
 
+    fun openDeviceAlarmsActivity(context: Context) {
+        val intent = Intent(context, DeviceAlarmsActivity::class.java)
+        intent.putExtra(ONLINE_OFFLINE_KEY_DEVICE_ID, identifier)
+        context.startActivity(intent)
+    }
+
     fun getFtuInfo() {
         viewModelScope.launch {
             try {
@@ -393,8 +416,16 @@ internal class DeviceSettingsViewModel @Inject constructor(
         }
     }
 
+    fun setFirmwareUpdateApiBaseUrl(baseUrl: String?) {
+        if (_uiFirmwareUpdateInProgress.value) return
+        if (polarDeviceStreamingRepository.setFirmwareUpdateApiBaseUrl(baseUrl)) checkFirmwareUpdate()
+    }
+
     fun doFirmwareUpdate(firmwareUrl: String = "") {
-        viewModelScope.launch {
+        if (_uiFirmwareUpdateInProgress.value) return
+        _uiFirmwareUpdateInProgress.value = true
+        firmwareCheckJob?.cancel()
+        firmwareUpdateJob = viewModelScope.launch {
             polarDeviceStreamingRepository.doFirmwareUpdate(identifier, firmwareUrl)
                 .catch { throwable ->
                     _uiFirmwareUpdateStatus.value = FirmwareUpdateStatus.FwUpdateFailed("${throwable.message}").toString()
@@ -409,6 +440,7 @@ internal class DeviceSettingsViewModel @Inject constructor(
                     }
                 }
         }
+        firmwareUpdateJob?.invokeOnCompletion { _uiFirmwareUpdateInProgress.value = false }
     }
 
     fun startTelemetryStream(telemetryType: PolarDeviceTelemetryType) {
@@ -465,13 +497,18 @@ internal class DeviceSettingsViewModel @Inject constructor(
     }
 
     private fun checkFirmwareUpdate() {
-        viewModelScope.launch {
+        firmwareCheckJob?.cancel()
+        val checking = application.getString(R.string.firmware_update_checking)
+        _uiCheckFirmwareUpdateStatus.value = CheckFirmwareUpdateStatus.CheckFwUpdateNotAvailable(checking)
+        firmwareCheckJob = viewModelScope.launch {
+            firmwareUpdateJob?.join()
+            _uiFirmwareUpdateStatus.value = checking
             polarDeviceStreamingRepository.checkFirmwareUpdate(identifier)
                 .catch { throwable ->
-                    _uiCheckFirmwareUpdateStatus.value = CheckFirmwareUpdateStatus.CheckFwUpdateFailed(
-                        application.getString(R.string.firmware_update_check_failed)
-                    )
-                    showError(application.getString(R.string.firmware_update_check_failed), errorDescription = throwable.message ?: "")
+                    val message = application.getString(R.string.firmware_update_check_failed)
+                    _uiCheckFirmwareUpdateStatus.value = CheckFirmwareUpdateStatus.CheckFwUpdateFailed(message)
+                    _uiFirmwareUpdateStatus.value = message
+                    showError(message, errorDescription = throwable.message ?: "")
                 }
                 .collect { status ->
                     _uiCheckFirmwareUpdateStatus.value = status
@@ -719,6 +756,24 @@ internal class DeviceSettingsViewModel @Inject constructor(
                 Log.e(TAG, "Setting BLE dual connection mode to $enabled failed: $error")
                 _uiMultiBleModeState.update { it.copy(isSwitchEnabled = false) }
                 showError("Failed to set BLE multi connection mode to $enabled.", error.toString())
+            }
+        }
+    }
+
+    fun setDeviceSecurityMode(secure: Boolean) {
+        viewModelScope.launch {
+            if (_uiDeviceSecurityMode.value.isLoading) return@launch
+            _uiDeviceSecurityMode.update { it.copy(isLoading = true) }
+            var confirmedMode: Boolean? = null
+            try {
+                polarDeviceStreamingRepository.setSecurityMode(identifier, secure)
+                confirmedMode = secure
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                showError(application.getString(R.string.device_security_mode_set_failed), error.toString())
+            } finally {
+                _uiDeviceSecurityMode.value = DeviceSecurityModeUiState(secure = confirmedMode)
             }
         }
     }

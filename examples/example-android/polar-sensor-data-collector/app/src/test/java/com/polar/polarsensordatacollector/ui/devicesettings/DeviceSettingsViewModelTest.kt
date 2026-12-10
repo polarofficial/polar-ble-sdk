@@ -34,6 +34,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -143,6 +144,31 @@ class DeviceSettingsViewModelTest {
         val messages = CopyOnWriteArrayList<MessageUiState>()
         CoroutineScope(Dispatchers.Unconfined).launch { flow.collect { messages.add(it) } }
         return messages
+    }
+
+    @Test
+    fun `device security mode can be set in both directions without reading first`() {
+        val viewModel = newViewModel()
+
+        viewModel.setDeviceSecurityMode(secure = true)
+        coVerify(exactly = 1) { repository.setSecurityMode(id, true) }
+        assertEquals(DeviceSecurityModeUiState(secure = true), viewModel.uiDeviceSecurityMode.value)
+
+        viewModel.setDeviceSecurityMode(secure = false)
+        coVerify(exactly = 1) { repository.setSecurityMode(id, false) }
+        assertEquals(DeviceSecurityModeUiState(secure = false), viewModel.uiDeviceSecurityMode.value)
+    }
+
+    @Test
+    fun `device security mode returns to unknown when a command fails`() {
+        coEvery { repository.setSecurityMode(id, false) } throws IllegalStateException("Rejected")
+        val viewModel = newViewModel()
+        val errors = collect(viewModel.uiShowError)
+
+        viewModel.setDeviceSecurityMode(secure = true)
+        viewModel.setDeviceSecurityMode(secure = false)
+        assertEquals(DeviceSecurityModeUiState(), viewModel.uiDeviceSecurityMode.value)
+        assertEquals(application.getString(R.string.device_security_mode_set_failed), errors.single().header)
     }
 
     @Test
@@ -327,6 +353,47 @@ class DeviceSettingsViewModelTest {
     }
 
     @Test
+    fun `changing firmware API URL refreshes firmware availability`() {
+        val baseUrl = "https://fma.example.com/staging"
+        every { repository.firmwareUpdateApiBaseUrl } returns null
+        every { repository.setFirmwareUpdateApiBaseUrl(baseUrl) } returns true
+        every { repository.checkFirmwareUpdate(id) } returns flowOf(CheckFirmwareUpdateStatus.CheckFwUpdateAvailable("2.0.0", true))
+        val viewModel = newViewModel()
+        every { repository.checkFirmwareUpdate(id) } returns flowOf(CheckFirmwareUpdateStatus.CheckFwUpdateNotAvailable("No update on staging server"))
+
+        viewModel.setFirmwareUpdateApiBaseUrl(baseUrl)
+
+        verify { repository.setFirmwareUpdateApiBaseUrl(baseUrl) }
+        verify(exactly = 2) { repository.checkFirmwareUpdate(id) }
+        assertTrue(viewModel.uiCheckFirmwareUpdateStatus.value is CheckFirmwareUpdateStatus.CheckFwUpdateNotAvailable)
+        assertEquals("No update on staging server", viewModel.uiFirmwareUpdateStatus.value)
+    }
+
+    @Test
+    fun `saving an unchanged production setting does not repeat the check`() {
+        every { repository.firmwareUpdateApiBaseUrl } returns null
+        every { repository.setFirmwareUpdateApiBaseUrl(null) } returns false
+        val viewModel = newViewModel()
+
+        assertEquals(null, viewModel.currentFirmwareUpdateApiBaseUrl)
+        viewModel.setFirmwareUpdateApiBaseUrl(null)
+
+        verify(exactly = 1) { repository.checkFirmwareUpdate(id) }
+    }
+
+    @Test
+    fun `clearing a custom firmware API URL repeats the check`() {
+        every { repository.firmwareUpdateApiBaseUrl } returns "https://fma.example.com/staging"
+        every { repository.setFirmwareUpdateApiBaseUrl(null) } returns true
+        val viewModel = newViewModel()
+
+        viewModel.setFirmwareUpdateApiBaseUrl(null)
+
+        verify(exactly = 1) { repository.setFirmwareUpdateApiBaseUrl(null) }
+        verify(exactly = 2) { repository.checkFirmwareUpdate(id) }
+    }
+
+    @Test
     fun `firmware check shows error when status is failed`() {
         // Arrange
         every { repository.checkFirmwareUpdate(id) } returns flowOf(CheckFirmwareUpdateStatus.CheckFwUpdateFailed("bad"))
@@ -370,6 +437,32 @@ class DeviceSettingsViewModelTest {
         assertEquals("writing", infos.first().description)
         assertEquals("Firmware update failed", errors.first().header)
         assertEquals("failed", viewModel.uiFirmwareUpdateStatus.value)
+        assertFalse(viewModel.uiFirmwareUpdateInProgress.value)
+    }
+
+    @Test
+    fun `firmware controls stay busy until the update completes`() {
+        val finish = CompletableDeferred<Unit>()
+        every { repository.doFirmwareUpdate(id, "") } returns flow {
+            emit(FirmwareUpdateStatus.WritingFwUpdatePackage("writing"))
+            finish.await()
+            emit(FirmwareUpdateStatus.FwUpdateCompletedSuccessfully("done"))
+        }
+        val viewModel = newViewModel()
+
+        try {
+            viewModel.doFirmwareUpdate()
+            assertTrue(viewModel.uiFirmwareUpdateInProgress.value)
+            viewModel.doFirmwareUpdate()
+            viewModel.setFirmwareUpdateApiBaseUrl("https://fma.example.com/staging")
+            verify(exactly = 1) { repository.doFirmwareUpdate(id, "") }
+            verify(exactly = 0) { repository.setFirmwareUpdateApiBaseUrl(any()) }
+        } finally {
+            finish.complete(Unit)
+        }
+
+        assertEquals("done", viewModel.uiFirmwareUpdateStatus.value)
+        assertFalse(viewModel.uiFirmwareUpdateInProgress.value)
     }
 
     @Test
@@ -384,6 +477,7 @@ class DeviceSettingsViewModelTest {
 
         // Assert
         assertEquals("boom", errors.first().description)
+        assertFalse(viewModel.uiFirmwareUpdateInProgress.value)
     }
 
     @Test

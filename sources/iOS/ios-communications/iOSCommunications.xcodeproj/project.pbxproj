@@ -7,7 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AA5F3E8B2FFBA3AB001129A1 /* PolarBleApiImplConnectToDeviceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA5F3E8A2FFBA3AB001129A1 /* PolarBleApiImplConnectToDeviceTests.swift */; };
 		B65000000000000000000001 /* PolarBleBackgroundScanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B65000000000000000000002 /* PolarBleBackgroundScanTests.swift */; };
+		AA50D8A630B5BACA0069A7F6 /* PolarBleApiImpl+FirmwareUpdateDisconnectTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA50D8A530B5BACA0069A7F6 /* PolarBleApiImpl+FirmwareUpdateDisconnectTests.swift */; };
 		2F42BBFD8CC745DD9BB05876 /* PolarBleApiImpl+TrainingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEBA60985BE24CD68D37A6B0 /* PolarBleApiImpl+TrainingSession.swift */; };
 		380ACD4378794F10A54C29B5 /* PmdDataParseError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C8937CBB2094A8C97892140 /* PmdDataParseError.swift */; };
 		41F670D4A5F941E896B765FB /* PolarLoggingApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFC4EB3900F34DF6921986EA /* PolarLoggingApi.swift */; };
@@ -24,6 +26,9 @@
 		6C32C6D7220AD3CA006615C3 /* CBScanningProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C32C6D6220AD3CA006615C3 /* CBScanningProtocol.swift */; };
 		6C39E8DA209B07BC001F7E44 /* CBDeviceListenerImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C5A44A91CB291A40006220D /* CBDeviceListenerImpl.swift */; };
 		6C39E8DB209B07BC001F7E44 /* CBDeviceSessionImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C5A44AA1CB291A40006220D /* CBDeviceSessionImpl.swift */; };
+		CBBF00000000000000000002 /* CBPeripheralBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBBF00000000000000000001 /* CBPeripheralBridge.swift */; };
+		CBBF00000000000000000003 /* CBPeripheralBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBBF00000000000000000001 /* CBPeripheralBridge.swift */; };
+		CBBF00000000000000000004 /* CBPeripheralBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBBF00000000000000000001 /* CBPeripheralBridge.swift */; };
 		6C39E8DC209B07BC001F7E44 /* CBScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C9209061D93B2DC0035B928 /* CBScanner.swift */; };
 		6C39E8DD209B07BC001F7E44 /* BleDeviceSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C5A44BA1CB37F060006220D /* BleDeviceSession.swift */; };
 		6C39E8DE209B07BC001F7E44 /* BlePolarDeviceIdUtility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C8BCD421CE5D64200A4C6A8 /* BlePolarDeviceIdUtility.swift */; };
@@ -143,7 +148,9 @@
 		847D2AFF2F8F7B1900F429E7 /* PolarTestApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847D2AFE2F8F7B1900F429E7 /* PolarTestApi.swift */; };
 		847D2B002F8F7B1900F429E7 /* PolarTestApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847D2AFE2F8F7B1900F429E7 /* PolarTestApi.swift */; };
 		847D2B022F8F7B2500F429E7 /* PolarSpo2TestData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847D2B012F8F7B2500F429E7 /* PolarSpo2TestData.swift */; };
+		55479374A6AC9AFDCB8266EE /* PolarAlarm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E3913A8ABAB22FAD25E8614 /* PolarAlarm.swift */; };
 		847D2B032F8F7B2500F429E7 /* PolarSpo2TestData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847D2B012F8F7B2500F429E7 /* PolarSpo2TestData.swift */; };
+		828539004130AB8DD8EF1BE8 /* PolarAlarm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E3913A8ABAB22FAD25E8614 /* PolarAlarm.swift */; };
 		847D2B052F8F7B5300F429E7 /* PolarBleApiImpl+Test.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847D2B042F8F7B4200F429E7 /* PolarBleApiImpl+Test.swift */; };
 		847D2B062F8F7B5300F429E7 /* PolarBleApiImpl+Test.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847D2B042F8F7B4200F429E7 /* PolarBleApiImpl+Test.swift */; };
 		847D2B082F8F7B7100F429E7 /* spo2_test_result.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 847D2B072F8F7B6700F429E7 /* spo2_test_result.pb.swift */; };
@@ -160,6 +167,7 @@
 		849051FA2F9F78940082195B /* FlatBufferBuilderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 849051F92F9F78940082195B /* FlatBufferBuilderTests.swift */; };
 		849051FE2F9F7C970082195B /* FlatBufferBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 849051FD2F9F7C970082195B /* FlatBufferBuilder.swift */; };
 		84CE7CF62C0DE98B0096A44A /* PolarSleepUtilsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA818E652C06F8F400D45B3C /* PolarSleepUtilsTests.swift */; };
+		9819F937C897F5EC1FDBA7E9 /* PolarAlarmUtilsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57291084704727EB2591CECF /* PolarAlarmUtilsTests.swift */; };
 		84D0098B2C85D41800AB4C43 /* PolarFirstTimeUseConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84D0098A2C85D41800AB4C43 /* PolarFirstTimeUseConfig.swift */; };
 		84D0098C2C85D41800AB4C43 /* PolarFirstTimeUseConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84D0098A2C85D41800AB4C43 /* PolarFirstTimeUseConfig.swift */; };
 		84D0098E2C85D46500AB4C43 /* user_physdata.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84D0098D2C85D46500AB4C43 /* user_physdata.pb.swift */; };
@@ -182,8 +190,11 @@
 		957DE2BA2E82623C00699BB2 /* PolarBleSdkTests.xctestplan in Resources */ = {isa = PBXBuildFile; fileRef = 957DE2B92E82623C00699BB2 /* PolarBleSdkTests.xctestplan */; };
 		9590AD952D9549CC00EBD84E /* MockGattServiceTransmitterImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5346A3625F21858006752CA /* MockGattServiceTransmitterImpl.swift */; };
 		95A641822D37E57000178ED3 /* PolarBleApiImpl+Sleep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95A641812D37E57000178ED3 /* PolarBleApiImpl+Sleep.swift */; };
+		65C251BAD74D9E38A2262F75 /* PolarBleApiImpl+Alarm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 858E1AD16C8115D0D9BF9654 /* PolarBleApiImpl+Alarm.swift */; };
 		95A641832D37E57000178ED3 /* PolarBleApiImpl+Sleep.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95A641812D37E57000178ED3 /* PolarBleApiImpl+Sleep.swift */; };
+		DA3CD6102BB49C1FD27BAE1E /* PolarBleApiImpl+Alarm.swift in Sources */ = {isa = PBXBuildFile; fileRef = 858E1AD16C8115D0D9BF9654 /* PolarBleApiImpl+Alarm.swift */; };
 		95A641872D3804EF00178ED3 /* PolarSleepApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA818E5F2C06F8C200D45B3C /* PolarSleepApi.swift */; };
+		78942438D3CA23EEC979CAFE /* PolarAlarmApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A14737DE6209FB4B3EAE00A /* PolarAlarmApi.swift */; };
 		95D0528D3047F9870079B7C0 /* BleDeviceSessionTest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95D0528C3047F9870079B7C0 /* BleDeviceSessionTest.swift */; };
 		95D439292D380AFB004AB936 /* PolarBleApiImpl+RestService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95D439282D380AFB004AB936 /* PolarBleApiImpl+RestService.swift */; };
 		95D4392A2D380AFB004AB936 /* PolarBleApiImpl+RestService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95D439282D380AFB004AB936 /* PolarBleApiImpl+RestService.swift */; };
@@ -255,6 +266,8 @@
 		A57728B927CE860600855884 /* PolarSensorSetting.swift in Sources */ = {isa = PBXBuildFile; fileRef = A577289C27CE860600855884 /* PolarSensorSetting.swift */; };
 		A57728BA27CE860600855884 /* PolarBleApiDefaultImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A577289D27CE860600855884 /* PolarBleApiDefaultImpl.swift */; };
 		A57728BB27CE860600855884 /* PolarBleApiDefaultImpl.swift in Sources */ = {isa = PBXBuildFile; fileRef = A577289D27CE860600855884 /* PolarBleApiDefaultImpl.swift */; };
+		C81362000000000000000002 /* PolarBleSdkOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C81362000000000000000001 /* PolarBleSdkOptions.swift */; };
+		C81362000000000000000003 /* PolarBleSdkOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C81362000000000000000001 /* PolarBleSdkOptions.swift */; };
 		A57728BC27CE860600855884 /* PolarErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = A577289F27CE860600855884 /* PolarErrors.swift */; };
 		A57728BD27CE860600855884 /* PolarErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = A577289F27CE860600855884 /* PolarErrors.swift */; };
 		B01000000000000000000002 /* sport_profile.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = B01000000000000000000001 /* sport_profile.pb.swift */; };
@@ -441,10 +454,13 @@
 		AA5692762FE14E2C00B55245 /* PolarTelemetryUtils+Memfault.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA5692752FE14E1E00B55245 /* PolarTelemetryUtils+Memfault.swift */; };
 		AA5981772D6318C900267B81 /* Polar247PPiSamplesData.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA5981762D6318BD00267B81 /* Polar247PPiSamplesData.swift */; };
 		AA5F3E892FFBA3AB001129A1 /* PolarBleApiImpl+SleepTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA5F3E882FFBA3AB001129A1 /* PolarBleApiImpl+SleepTests.swift */; };
+		8588C58C0241AB1C84D31A2B /* PolarBleApiImpl+AlarmTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC4E1E3C2C121B58B16E713B /* PolarBleApiImpl+AlarmTests.swift */; };
 		AA7DA2852CF9B4FF00275965 /* Polar247HrSamplesData.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7DA2832CF9B4FF00275965 /* Polar247HrSamplesData.swift */; };
 		AA818E5B2C06F8A000D45B3C /* PolarSleepData.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA818E582C06F8A000D45B3C /* PolarSleepData.swift */; };
 		AA818E5E2C06F8B100D45B3C /* PolarSleepUtils.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA818E5C2C06F8B100D45B3C /* PolarSleepUtils.swift */; };
+		30C2CB24EDDE47A61216C778 /* PolarAlarmUtils.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E7F7CC5B1E465788C369EB2 /* PolarAlarmUtils.swift */; };
 		AA818E612C06F8C200D45B3C /* PolarSleepApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA818E5F2C06F8C200D45B3C /* PolarSleepApi.swift */; };
+		6D9471D3C4D6BE84989FC199 /* PolarAlarmApi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A14737DE6209FB4B3EAE00A /* PolarAlarmApi.swift */; };
 		AA818E642C06F8D700D45B3C /* sleepanalysisresult.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA818E622C06F8D700D45B3C /* sleepanalysisresult.pb.swift */; };
 		AA9691B3307E0DF100C15D94 /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = AA9691B2307E0DF100C15D94 /* SwiftProtobuf */; };
 		AA9691B5307E0DF100C15D94 /* SwiftProtobufPluginLibrary in Frameworks */ = {isa = PBXBuildFile; productRef = AA9691B4307E0DF100C15D94 /* SwiftProtobufPluginLibrary */; };
@@ -627,8 +643,10 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AA5F3E8A2FFBA3AB001129A1 /* PolarBleApiImplConnectToDeviceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarBleApiImplConnectToDeviceTests.swift; sourceTree = "<group>"; };
 		27E3FAD0586C49DA9B33C30E /* PolarDeviceLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarDeviceLog.swift; sourceTree = "<group>"; };
 		B65000000000000000000002 /* PolarBleBackgroundScanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarBleBackgroundScanTests.swift; sourceTree = "<group>"; };
+		AA50D8A530B5BACA0069A7F6 /* PolarBleApiImpl+FirmwareUpdateDisconnectTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarBleApiImpl+FirmwareUpdateDisconnectTests.swift"; sourceTree = "<group>"; };
 		4297B8FAF9EB4D0EBB65FD92 /* PolarBleApiImpl+Activity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarBleApiImpl+Activity.swift"; sourceTree = "<group>"; };
 		5C8937CBB2094A8C97892140 /* PmdDataParseError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PmdDataParseError.swift; sourceTree = "<group>"; };
 		6C0C54FD1CFEB3C900FF23E9 /* TimeUtility.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = TimeUtility.swift; path = ble/common/TimeUtility.swift; sourceTree = "<group>"; };
@@ -651,6 +669,7 @@
 		6C5A44A01CB291790006220D /* AtomicList.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = AtomicList.swift; path = ble/common/AtomicList.swift; sourceTree = "<group>"; };
 		6C5A44A91CB291A40006220D /* CBDeviceListenerImpl.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = CBDeviceListenerImpl.swift; path = ble/endpoints/corebluetooth/central/CBDeviceListenerImpl.swift; sourceTree = "<group>"; };
 		6C5A44AA1CB291A40006220D /* CBDeviceSessionImpl.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = CBDeviceSessionImpl.swift; path = ble/endpoints/corebluetooth/central/CBDeviceSessionImpl.swift; sourceTree = "<group>"; };
+		CBBF00000000000000000001 /* CBPeripheralBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CBPeripheralBridge.swift; path = ble/endpoints/corebluetooth/central/CBPeripheralBridge.swift; sourceTree = "<group>"; };
 		6C5A44BA1CB37F060006220D /* BleDeviceSession.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = BleDeviceSession.swift; path = ble/api/model/BleDeviceSession.swift; sourceTree = "<group>"; };
 		6C67C7FC1E169CCE00411498 /* BleBasClient.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = BleBasClient.swift; path = ble/api/model/gatt/client/BleBasClient.swift; sourceTree = "<group>"; };
 		6C67C7FD1E169CCE00411498 /* BleDisClient.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = BleDisClient.swift; path = ble/api/model/gatt/client/BleDisClient.swift; sourceTree = "<group>"; };
@@ -688,6 +707,7 @@
 		847D2AFC2F8F7B0700F429E7 /* PolarTestUtils.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarTestUtils.swift; sourceTree = "<group>"; };
 		847D2AFE2F8F7B1900F429E7 /* PolarTestApi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarTestApi.swift; sourceTree = "<group>"; };
 		847D2B012F8F7B2500F429E7 /* PolarSpo2TestData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarSpo2TestData.swift; sourceTree = "<group>"; };
+		1E3913A8ABAB22FAD25E8614 /* PolarAlarm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarAlarm.swift; sourceTree = "<group>"; };
 		847D2B042F8F7B4200F429E7 /* PolarBleApiImpl+Test.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarBleApiImpl+Test.swift"; sourceTree = "<group>"; };
 		847D2B072F8F7B6700F429E7 /* spo2_test_result.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = spo2_test_result.pb.swift; sourceTree = "<group>"; };
 		8484D97E2C775B3400271DA5 /* PolarDeviceUuid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarDeviceUuid.swift; sourceTree = "<group>"; };
@@ -711,6 +731,7 @@
 		955B94072D92A4B200F0447A /* PolarOfflineRecordingApiTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarOfflineRecordingApiTests.swift; sourceTree = "<group>"; };
 		957DE2B92E82623C00699BB2 /* PolarBleSdkTests.xctestplan */ = {isa = PBXFileReference; lastKnownFileType = text; name = PolarBleSdkTests.xctestplan; path = PolarBleSdkTests/PolarBleSdkTests.xctestplan; sourceTree = "<group>"; };
 		95A641812D37E57000178ED3 /* PolarBleApiImpl+Sleep.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarBleApiImpl+Sleep.swift"; sourceTree = "<group>"; };
+		858E1AD16C8115D0D9BF9654 /* PolarBleApiImpl+Alarm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarBleApiImpl+Alarm.swift"; sourceTree = "<group>"; };
 		95D0528C3047F9870079B7C0 /* BleDeviceSessionTest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BleDeviceSessionTest.swift; sourceTree = "<group>"; };
 		95D439282D380AFB004AB936 /* PolarBleApiImpl+RestService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarBleApiImpl+RestService.swift"; sourceTree = "<group>"; };
 		95E2C3AF2F30C1730048908A /* PolarD2HNotificationsApi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarD2HNotificationsApi.swift; sourceTree = "<group>"; };
@@ -753,6 +774,7 @@
 		A577289A27CE860600855884 /* PolarBleApi.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PolarBleApi.swift; sourceTree = "<group>"; };
 		A577289C27CE860600855884 /* PolarSensorSetting.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PolarSensorSetting.swift; sourceTree = "<group>"; };
 		A577289D27CE860600855884 /* PolarBleApiDefaultImpl.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PolarBleApiDefaultImpl.swift; sourceTree = "<group>"; };
+		C81362000000000000000001 /* PolarBleSdkOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarBleSdkOptions.swift; sourceTree = "<group>"; };
 		A577289F27CE860600855884 /* PolarErrors.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PolarErrors.swift; sourceTree = "<group>"; };
 		B01000000000000000000001 /* sport_profile.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = sport_profile.pb.swift; sourceTree = "<group>"; };
 		A57D0509292254E2002824D9 /* BlePmdClient.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BlePmdClient.swift; sourceTree = "<group>"; };
@@ -868,12 +890,16 @@
 		AA5692752FE14E1E00B55245 /* PolarTelemetryUtils+Memfault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarTelemetryUtils+Memfault.swift"; sourceTree = "<group>"; };
 		AA5981762D6318BD00267B81 /* Polar247PPiSamplesData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Polar247PPiSamplesData.swift; sourceTree = "<group>"; };
 		AA5F3E882FFBA3AB001129A1 /* PolarBleApiImpl+SleepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarBleApiImpl+SleepTests.swift"; sourceTree = "<group>"; };
+		BC4E1E3C2C121B58B16E713B /* PolarBleApiImpl+AlarmTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PolarBleApiImpl+AlarmTests.swift"; sourceTree = "<group>"; };
 		AA7DA2832CF9B4FF00275965 /* Polar247HrSamplesData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Polar247HrSamplesData.swift; sourceTree = "<group>"; };
 		AA818E582C06F8A000D45B3C /* PolarSleepData.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PolarSleepData.swift; sourceTree = "<group>"; };
 		AA818E5C2C06F8B100D45B3C /* PolarSleepUtils.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PolarSleepUtils.swift; sourceTree = "<group>"; };
+		2E7F7CC5B1E465788C369EB2 /* PolarAlarmUtils.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarAlarmUtils.swift; sourceTree = "<group>"; };
 		AA818E5F2C06F8C200D45B3C /* PolarSleepApi.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PolarSleepApi.swift; sourceTree = "<group>"; };
+		6A14737DE6209FB4B3EAE00A /* PolarAlarmApi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarAlarmApi.swift; sourceTree = "<group>"; };
 		AA818E622C06F8D700D45B3C /* sleepanalysisresult.pb.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = sleepanalysisresult.pb.swift; sourceTree = "<group>"; };
 		AA818E652C06F8F400D45B3C /* PolarSleepUtilsTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PolarSleepUtilsTests.swift; sourceTree = "<group>"; };
+		57291084704727EB2591CECF /* PolarAlarmUtilsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarAlarmUtilsTests.swift; sourceTree = "<group>"; };
 		AA9903D42F30D15300FD4744 /* PolarBleLowLevelApi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarBleLowLevelApi.swift; sourceTree = "<group>"; };
 		AA9903D72F30D40800FD4744 /* PolarFileUtils.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarFileUtils.swift; sourceTree = "<group>"; };
 		AA9903D92F30D41400FD4744 /* PolarServiceClientUtils.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolarServiceClientUtils.swift; sourceTree = "<group>"; };
@@ -1154,6 +1180,7 @@
 			children = (
 				6C5A44A91CB291A40006220D /* CBDeviceListenerImpl.swift */,
 				6C5A44AA1CB291A40006220D /* CBDeviceSessionImpl.swift */,
+				CBBF00000000000000000001 /* CBPeripheralBridge.swift */,
 				6C9209061D93B2DC0035B928 /* CBScanner.swift */,
 				6C32C6D6220AD3CA006615C3 /* CBScanningProtocol.swift */,
 			);
@@ -1238,6 +1265,7 @@
 				AA27EF332C995EFC0097AF23 /* PolarUserDeviceSettingsUtils.swift */,
 				95EA2B9E2D3E887E00657DE5 /* PolarDeviceRestApiUtils.swift */,
 				AA818E5C2C06F8B100D45B3C /* PolarSleepUtils.swift */,
+				2E7F7CC5B1E465788C369EB2 /* PolarAlarmUtils.swift */,
 				A5743682291A7DB400E901A4 /* PolarTimeUtils.swift */,
 				A5D04F3A2949BCD600CE93E1 /* PolarDataUtils.swift */,
 				A5A43C702BDFD2920066334F /* PolarBackupManager.swift */,
@@ -1254,6 +1282,7 @@
 			isa = PBXGroup;
 			children = (
 				B65000000000000000000002 /* PolarBleBackgroundScanTests.swift */,
+				AA50D8A530B5BACA0069A7F6 /* PolarBleApiImpl+FirmwareUpdateDisconnectTests.swift */,
 				AADEA931305014D40069A366 /* PolarBleApiImpl+LoggingTests.swift */,
 				AA0793F03007A50A00B670F7 /* AsyncCombineHelpersTests.swift */,
 				AA0793F13007A50A00B670F7 /* KvtxScriptUtilsTests.swift */,
@@ -1266,6 +1295,8 @@
 				AA0793F63007A50A00B670F7 /* PolarBleApiImpl+WatchFaceTests.swift */,
 				AA0793F73007A50A00B670F7 /* PolarWatchFaceUtilsTests.swift */,
 				AA5F3E882FFBA3AB001129A1 /* PolarBleApiImpl+SleepTests.swift */,
+				AA5F3E8A2FFBA3AB001129A1 /* PolarBleApiImplConnectToDeviceTests.swift */,
+				BC4E1E3C2C121B58B16E713B /* PolarBleApiImpl+AlarmTests.swift */,
 				AA17F1BF2FA9F4C800FB8DBF /* PolarBleApiImplTests.swift */,
 				AA2F3F502FDC3CD6003058A2 /* PolarBleApiImplTelemetryTests+memfault.swift */,
 				AA17F1C02FA9F4C800FB8DBF /* PolarDataUtilsTests.swift */,
@@ -1288,6 +1319,7 @@
 				95E2C3B72F30DD3F0048908A /* PolarDeviceToHostNotificationsApiTests.swift */,
 				CC2026AA00000001POLAR0001 /* PolarLoggingApiTests.swift */,
 				AA818E652C06F8F400D45B3C /* PolarSleepUtilsTests.swift */,
+				57291084704727EB2591CECF /* PolarAlarmUtilsTests.swift */,
 				A5743686291A825F00E901A4 /* PolarTimeUtilsTests.swift */,
 				A5E416D22B7F7CD300314EEB /* PolarFirmwareUpdateUtilsTests.swift */,
 				A5A43C5F2BDFC9500066334F /* PolarBackupManagerTests.swift */,
@@ -1320,6 +1352,7 @@
 				A5743681291A7D7C00E901A4 /* utils */,
 				A577288D27CE860600855884 /* PolarBleApiImpl.swift */,
 				95A641812D37E57000178ED3 /* PolarBleApiImpl+Sleep.swift */,
+				858E1AD16C8115D0D9BF9654 /* PolarBleApiImpl+Alarm.swift */,
 				818BF44A1D704D12B682C533 /* PolarBleApiImpl+Logging.swift */,
 				9525FDE52F4DEA7300B3F072 /* PolarBleApiImpl+Temperature.swift */,
 				AA9903E02F3500AB00FD4744 /* PolarBleApiImpl+LowLevelApi.swift */,
@@ -1384,6 +1417,7 @@
 				A577289A27CE860600855884 /* PolarBleApi.swift */,
 				A577289B27CE860600855884 /* model */,
 				A577289D27CE860600855884 /* PolarBleApiDefaultImpl.swift */,
+				C81362000000000000000001 /* PolarBleSdkOptions.swift */,
 				A577289E27CE860600855884 /* errors */,
 				A5DE0953295B059900BC2E0B /* PolarOfflineRecordingApi.swift */,
 				A55604C2298B893800DB6EDB /* PolarOnlineStreamingApi.swift */,
@@ -1393,6 +1427,7 @@
 				A5BC3EF02BF20DB5008DD743 /* PolarActivityApi.swift */,
 				9525FDE22F4DEA5600B3F072 /* PolarTemperatureApi.swift */,
 				AA818E5F2C06F8C200D45B3C /* PolarSleepApi.swift */,
+				6A14737DE6209FB4B3EAE00A /* PolarAlarmApi.swift */,
 				95E2C3AF2F30C1730048908A /* PolarD2HNotificationsApi.swift */,
 				AA1FF1A42FA9F50000FB1234 /* PolarDerivedMeasurementApi.swift */,
 				EFC4EB3900F34DF6921986EA /* PolarLoggingApi.swift */,
@@ -1405,6 +1440,7 @@
 			children = (
 				849051E22F9F4A120082195B /* PolarWatchFaceComplication.swift */,
 				847D2B012F8F7B2500F429E7 /* PolarSpo2TestData.swift */,
+				1E3913A8ABAB22FAD25E8614 /* PolarAlarm.swift */,
 				84FC57382F4F1E4200676A9B /* PolarExerciseSession+Parsing.swift */,
 				84FC57312F4F1AB500676A9B /* PolarExerciseTypes.swift */,
 				CC57B5DF2E60641200E90F5B /* PolarExerciseSession.swift */,
@@ -1888,6 +1924,7 @@
 				A5385ABF29CDBBDF00A6DB6A /* PmdErrors.swift in Sources */,
 				6C5A448F1CB291260006220D /* BleDeviceListener.swift in Sources */,
 				6C5A44AD1CB291A40006220D /* CBDeviceSessionImpl.swift in Sources */,
+				CBBF00000000000000000002 /* CBPeripheralBridge.swift in Sources */,
 				AADCC3EF2FB444CE00AD3881 /* BleHtsClient.swift in Sources */,
 				A5DE095F295C131A00BC2E0B /* PmdControlPointCommand.swift in Sources */,
 				A54EC6EC29655CBD00E1B910 /* OfflineRecordingUtils.swift in Sources */,
@@ -2040,6 +2077,7 @@
 				AABCBC5E2D08494A00364101 /* SkinTemperatureData.swift in Sources */,
 				A57D05492930B217002824D9 /* PpgData.swift in Sources */,
 				6C39E8DB209B07BC001F7E44 /* CBDeviceSessionImpl.swift in Sources */,
+				CBBF00000000000000000003 /* CBPeripheralBridge.swift in Sources */,
 				AADCC3F12FB4450300AD3881 /* BleGattClientFactory.swift in Sources */,
 				A57728B727CE860600855884 /* PolarBleApi.swift in Sources */,
 				6C39E8DC209B07BC001F7E44 /* CBScanner.swift in Sources */,
@@ -2047,6 +2085,7 @@
 				842B36122DE4724D0059C207 /* exercise_route2.pb.swift in Sources */,
 				6C39E8DD209B07BC001F7E44 /* BleDeviceSession.swift in Sources */,
 				A57728BB27CE860600855884 /* PolarBleApiDefaultImpl.swift in Sources */,
+				C81362000000000000000002 /* PolarBleSdkOptions.swift in Sources */,
 				6C39E8DE209B07BC001F7E44 /* BlePolarDeviceIdUtility.swift in Sources */,
 				A57728AB27CE860600855884 /* exercise_samples.pb.swift in Sources */,
 				A57D051F29226590002824D9 /* GyrData.swift in Sources */,
@@ -2074,6 +2113,7 @@
 				6C39E8E2209B07BC001F7E44 /* BleGattException.swift in Sources */,
 				6C39E8E5209B07BC001F7E44 /* BleBasClient.swift in Sources */,
 				95A641832D37E57000178ED3 /* PolarBleApiImpl+Sleep.swift in Sources */,
+				DA3CD6102BB49C1FD27BAE1E /* PolarBleApiImpl+Alarm.swift in Sources */,
 				AA9903E12F3500AB00FD4744 /* PolarBleApiImpl+LowLevelApi.swift in Sources */,
 				6C39E8E6209B07BC001F7E44 /* BleDisClient.swift in Sources */,
 				A55604C7298B8B2700DB6EDB /* PolarH10OfflineExerciseApi.swift in Sources */,
@@ -2085,6 +2125,7 @@
 				A5385ABD29CDBB0900A6DB6A /* PmdControlPointResponse.swift in Sources */,
 				AAECB03D2FDADBCD0005085A /* PolarBleApiImpl+Telemetry.swift in Sources */,
 				847D2B022F8F7B2500F429E7 /* PolarSpo2TestData.swift in Sources */,
+				55479374A6AC9AFDCB8266EE /* PolarAlarm.swift in Sources */,
 				A57D0514292258D5002824D9 /* PmdMeasurementType.swift in Sources */,
 				6C39E8E7209B07BC001F7E44 /* BleHrClient.swift in Sources */,
 				A55E08B52A29EB0C0059E6C7 /* BleHtsClient.swift in Sources */,
@@ -2102,6 +2143,7 @@
 				A5D04F362948AB4A00CE93E1 /* PolarOfflineRecordingEntry.swift in Sources */,
 				A54EC6EE29655CBD00E1B910 /* OfflineRecordingUtils.swift in Sources */,
 				95A641872D3804EF00178ED3 /* PolarSleepApi.swift in Sources */,
+				78942438D3CA23EEC979CAFE /* PolarAlarmApi.swift in Sources */,
 				41F670D4A5F941E896B765FB /* PolarLoggingApi.swift in Sources */,
 				CBC01D014C084208AA927777 /* PolarDeviceLog.swift in Sources */,
 				67C89C80BA6B4883BCC664D1 /* PolarBleApiImpl+Logging.swift in Sources */,
@@ -2162,6 +2204,7 @@
 				849051FE2F9F7C970082195B /* FlatBufferBuilder.swift in Sources */,
 				6C770B86206B77F300F3D51D /* CBDeviceListenerImpl.swift in Sources */,
 				6C770B87206B77F300F3D51D /* CBDeviceSessionImpl.swift in Sources */,
+				CBBF00000000000000000004 /* CBPeripheralBridge.swift in Sources */,
 				A57D053C29309B71002824D9 /* PpiData.swift in Sources */,
 				A5E5BDBA295AC55B00188D55 /* OfflineRecordingData.swift in Sources */,
 				95E2C3B42F30C41B0048908A /* PolarBleApiImpl+D2HNotifications.swift in Sources */,
@@ -2187,6 +2230,7 @@
 				6C770B8B206B77F300F3D51D /* BlePolarDeviceIdUtility.swift in Sources */,
 				842B36142DE472AB0059C207 /* PolarPlainDate.swift in Sources */,
 				A57728BA27CE860600855884 /* PolarBleApiDefaultImpl.swift in Sources */,
+				C81362000000000000000003 /* PolarBleSdkOptions.swift in Sources */,
 				A580139825B1636A00654E60 /* BlePolarDeviceCapabilitiesUtility.swift in Sources */,
 				8413CA772F4D917B0089BE4D /* PolarOfflineExerciseV2Api.swift in Sources */,
 				AABCBC5C2D08494A00364101 /* SkinTemperatureData.swift in Sources */,
@@ -2218,6 +2262,7 @@
 				A58F0CAD2983EE2700B5615C /* OfflineHrData.swift in Sources */,
 				A57728A027CE860600855884 /* PolarBleApiImpl.swift in Sources */,
 				95A641822D37E57000178ED3 /* PolarBleApiImpl+Sleep.swift in Sources */,
+				65C251BAD74D9E38A2262F75 /* PolarBleApiImpl+Alarm.swift in Sources */,
 				AA9903E22F3500AB00FD4744 /* PolarBleApiImpl+LowLevelApi.swift in Sources */,
 				A5A43C6E2BDFD0520066334F /* FirmwareUpdateApiModels.swift in Sources */,
 				A5A127E1273689E0007874B8 /* PolarAdvDataUtility.swift in Sources */,
@@ -2281,6 +2326,7 @@
 				A5DE0954295B059900BC2E0B /* PolarOfflineRecordingApi.swift in Sources */,
 				A57728A427CE860600855884 /* pftp_notification.pb.swift in Sources */,
 				AA818E612C06F8C200D45B3C /* PolarSleepApi.swift in Sources */,
+				6D9471D3C4D6BE84989FC199 /* PolarAlarmApi.swift in Sources */,
 				A7584FEAD598409C982F7CAF /* PolarLoggingApi.swift in Sources */,
 				77418D8C2EA947CE8F17DD26 /* PolarDeviceLog.swift in Sources */,
 				5A6DC0F80B5F40D281466321 /* PolarBleApiImpl+Logging.swift in Sources */,
@@ -2304,6 +2350,7 @@
 				846B11B82C60E07A004EA886 /* device.pb.swift in Sources */,
 				AAB386E62CB8042100D18313 /* user_id.pb.swift in Sources */,
 				847D2B032F8F7B2500F429E7 /* PolarSpo2TestData.swift in Sources */,
+				828539004130AB8DD8EF1BE8 /* PolarAlarm.swift in Sources */,
 				A5A88BFC299A5CEA007B9C28 /* PolarOfflineRecordingTriggerMode.swift in Sources */,
 				848660362DC0C987003B92EF /* exercise_base.pb.swift in Sources */,
 				A57D051729225991002824D9 /* PmdDataFrame.swift in Sources */,
@@ -2311,6 +2358,7 @@
 				A57728AE27CE860600855884 /* types.pb.swift in Sources */,
 				A5A43C622BDFCB270066334F /* PolarFirmwareUpdateApi.swift in Sources */,
 				AA818E5E2C06F8B100D45B3C /* PolarSleepUtils.swift in Sources */,
+				30C2CB24EDDE47A61216C778 /* PolarAlarmUtils.swift in Sources */,
 				6C770BA3206B77F300F3D51D /* AtomicList.swift in Sources */,
 				AA99887766554433221100AD /* StreamContinuationList.swift in Sources */,
 				6C770BA4206B77F300F3D51D /* TimeUtility.swift in Sources */,
@@ -2366,6 +2414,8 @@
 				841A37892C7DF53B009194CC /* PolarDeviceUuidTests.swift in Sources */,
 				A5A43C602BDFC9500066334F /* PolarBackupManagerTests.swift in Sources */,
 				AA5F3E892FFBA3AB001129A1 /* PolarBleApiImpl+SleepTests.swift in Sources */,
+				AA5F3E8B2FFBA3AB001129A1 /* PolarBleApiImplConnectToDeviceTests.swift in Sources */,
+				8588C58C0241AB1C84D31A2B /* PolarBleApiImpl+AlarmTests.swift in Sources */,
 				843A2B882F0E570800F3B2EC /* communications_pftp_error.pb.swift in Sources */,
 				849051FA2F9F78940082195B /* FlatBufferBuilderTests.swift in Sources */,
 				84D71C9F2D09C19600CE8089 /* PolarNightlyRechargeUtilsTests.swift in Sources */,
@@ -2374,7 +2424,9 @@
 				AA17F1AA2FA9F22C00FB8DBF /* PolarDiskSpaceDataTests.swift in Sources */,
 				AADEA932305014F10069A366 /* PolarBleApiImpl+LoggingTests.swift in Sources */,
 				B65000000000000000000001 /* PolarBleBackgroundScanTests.swift in Sources */,
+				AA50D8A630B5BACA0069A7F6 /* PolarBleApiImpl+FirmwareUpdateDisconnectTests.swift in Sources */,
 				84CE7CF62C0DE98B0096A44A /* PolarSleepUtilsTests.swift in Sources */,
+				9819F937C897F5EC1FDBA7E9 /* PolarAlarmUtilsTests.swift in Sources */,
 				8428E1E42CEF73CB0021E3B1 /* PolarAutomaticSamplesUnitTests.swift in Sources */,
 				AA9903DC2F31E92200FD4744 /* PolarFileUtilsTests.swift in Sources */,
 				A5743696291B824300E901A4 /* PolarTimeUtilsTests.swift in Sources */,

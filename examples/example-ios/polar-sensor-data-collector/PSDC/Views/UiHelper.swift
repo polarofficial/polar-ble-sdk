@@ -25,6 +25,8 @@ func getShortNameForDataType(_ feature: PolarDeviceDataType) -> String {
         return "PRE"
     case .skinTemperature:
         return "SKINTEMP"
+    case .derivedMeasurement:
+        return "DERIVED"
     }
 }
 
@@ -50,6 +52,8 @@ func getLongNameForDataType(_ feature: PolarDeviceDataType) -> String {
         return "Pressure"
     case .skinTemperature:
         return "Skin temperature"
+    case .derivedMeasurement:
+        return "Derived measurement"
     }
 }
 

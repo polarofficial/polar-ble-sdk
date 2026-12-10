@@ -264,6 +264,64 @@ class BlePsFtpClientTest: XCTestCase {
 
     // MARK: - request() + PFTP_AIR_PACKET_LOST_ERROR tests
 
+    func testConcurrentRequestsWaitForTheActiveResponse() async throws {
+        let transmitter = RecordingTransmitter()
+        let client = BlePsFtpClient(gattServiceTransmitter: transmitter)
+        client.PROTOCOL_TIMEOUT = 2
+        defer { client.disconnected() }
+
+        let characteristic = BlePsFtpClient.PSFTP_MTU_CHARACTERISTIC
+        let firmware = Data([0xA1, 0xA2])
+        let sleep = Data([0xB1])
+        let first = Task { try await client.request(Data([0x01])) }
+        defer { first.cancel() }
+        await waitFor { transmitter.sent.count == 1 }
+        XCTAssertEqual(transmitter.sent.count, 1)
+
+        let second = Task { try await client.request(Data([0x02])) }
+        defer { second.cancel() }
+        await waitFor { client.mtuOperationQueue.operationCount == 2 }
+        XCTAssertEqual(client.mtuOperationQueue.operationCount, 2)
+        XCTAssertEqual(transmitter.sent.count, 1)
+
+        client.processServiceData(characteristic, data: makeLASTFrame(payload: firmware), err: 0)
+        let firstResponse = try await first.value
+        XCTAssertEqual(firstResponse as Data, firmware)
+        await waitFor { transmitter.sent.count == 2 }
+        XCTAssertEqual(transmitter.sent.count, 2)
+        client.processServiceData(characteristic, data: makeLASTFrame(payload: sleep), err: 0)
+        let secondResponse = try await second.value
+        XCTAssertEqual(secondResponse as Data, sleep)
+    }
+
+    func testRequestRejectsOutOfSequenceLastFrame() async throws {
+        let transmitter = ResponseInjectingTransmitter()
+        let client = BlePsFtpClient(gattServiceTransmitter: transmitter)
+        defer { client.disconnected() }
+        transmitter.responseQueue = [makeLASTFrame(seqNum: 1)]
+
+        do {
+            _ = try await client.request(Data([0x01]))
+            XCTFail("An out-of-sequence LAST must not produce an empty successful response")
+        } catch BlePsFtpException.responseError(let code) {
+            XCTAssertEqual(code, BlePsFtpUtility.PFTP_AIR_PACKET_LOST_ERROR)
+        }
+    }
+
+    func testRequestRejectsMalformedStatusFrame() async throws {
+        let transmitter = ResponseInjectingTransmitter()
+        let client = BlePsFtpClient(gattServiceTransmitter: transmitter)
+        defer { client.disconnected() }
+        transmitter.responseQueue = [Data([0x00])]
+
+        do {
+            _ = try await client.request(Data([0x01]))
+            XCTFail("A status frame missing its result code must not succeed")
+        } catch BlePsFtpException.protocolError {
+            // Expected.
+        }
+    }
+
     // GIVEN the device returns a response whose RFC76 sequence number does not match
     //       what the client expects (simulating an air-packet loss / reorder)
     // WHEN  request() receives the final packet of the ongoing response
@@ -679,6 +737,8 @@ class BlePsFtpClientTest: XCTestCase {
         let active = Task<NSData, Error> { try await client.query(1, parameters: nil) }
         try await Task.sleep(nanoseconds: 100_000_000)
         let queued = Task<NSData, Error> { try await client.query(1, parameters: nil) }
+        // Give the queued operation time to enter the queue before disconnecting.
+        try await Task.sleep(nanoseconds: 100_000_000)
         transmitter.mockConnectionStatus = false
         await Task { client.disconnected() }.value
 

@@ -3,6 +3,10 @@ package com.polar.polarsensordatacollector.ui.landing
 import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
+import com.polar.androidcommunications.api.ble.model.gatt.client.BatteryPresentState
+import com.polar.androidcommunications.api.ble.model.gatt.client.ChargeState
+import com.polar.androidcommunications.api.ble.model.gatt.client.PowerSourceState
+import com.polar.androidcommunications.api.ble.model.gatt.client.PowerSourcesState
 import com.polar.polarsensordatacollector.R
 import com.polar.polarsensordatacollector.repository.AvailableFeatures
 import com.polar.polarsensordatacollector.repository.PolarDeviceRepository
@@ -19,15 +23,22 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +51,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.util.EnumMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -49,6 +61,9 @@ class OfflineRecordingViewModelTest {
     private val context: Application = ApplicationProvider.getApplicationContext()
     private val repository = mockk<PolarDeviceRepository>(relaxed = true)
     private val features = MutableStateFlow(AvailableFeatures())
+    private val chargingStates = MutableStateFlow<Map<String, ChargeState>>(emptyMap())
+    private val powerSources = MutableStateFlow<Map<String, PowerSourcesState>>(emptyMap())
+    private val mainDispatcher = UnconfinedTestDispatcher()
 
     private val group = PolarDerivedMeasurementSettingsGroup(
         groupId = 7,
@@ -60,8 +75,10 @@ class OfflineRecordingViewModelTest {
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(mainDispatcher)
         every { repository.availableFeatures } returns features
+        every { repository.deviceChargingStates } returns chargingStates
+        every { repository.devicePowerSources } returns powerSources
     }
 
     @After
@@ -437,6 +454,46 @@ class OfflineRecordingViewModelTest {
     }
 
     @Test
+    fun `stop derived through acc clears acc and derived features`() {
+        // Arrange
+        coEvery { repository.requestOfflineRecordingStatus(id) } returnsMany listOf(
+            ResultOfRequest.Success(listOf(PolarDeviceDataType.ACC, PolarDeviceDataType.DERIVED_MEASUREMENT)),
+            ResultOfRequest.Success(emptyList())
+        )
+        coEvery { repository.stopDerivedOfflineRecording(id) } returns ResultOfRequest.Success()
+        val viewModel = newViewModel()
+        features.value = offlineFeatures(PolarDeviceDataType.ACC)
+        await { viewModel.uiOfflineRecordingState.value is OfflineRecordingUiState.Enabled }
+
+        // Act
+        viewModel.stopOfflineRecording(listOf(PolarDeviceDataType.ACC))
+
+        // Assert
+        coVerify(timeout = 5_000, exactly = 2) { repository.requestOfflineRecordingStatus(id) }
+        await {
+            (viewModel.uiOfflineRecordingState.value as? OfflineRecordingUiState.Enabled)
+                ?.recordingFeatures?.isEmpty() == true
+        }
+    }
+
+    @Test
+    fun `stop derived through acc shows error when stop fails`() {
+        // Arrange
+        coEvery { repository.requestOfflineRecordingStatus(id) } returns
+            ResultOfRequest.Success(listOf(PolarDeviceDataType.ACC, PolarDeviceDataType.DERIVED_MEASUREMENT))
+        coEvery { repository.stopDerivedOfflineRecording(id) } returns ResultOfRequest.Failure("stop failed", null)
+        val viewModel = newViewModel()
+        features.value = offlineFeatures(PolarDeviceDataType.ACC)
+        await { viewModel.uiOfflineRecordingState.value is OfflineRecordingUiState.Enabled }
+
+        // Act
+        viewModel.stopOfflineRecording(listOf(PolarDeviceDataType.ACC))
+
+        // Assert
+        coVerify(timeout = 5_000, exactly = 2) { repository.requestOfflineRecordingStatus(id) }
+    }
+
+    @Test
     fun `request derived measurement settings publishes best group with defaults`() {
         // Arrange
         stubDerivedGroup()
@@ -627,5 +684,218 @@ class OfflineRecordingViewModelTest {
 
         // Assert
         assertEquals("stop derived failed", errors.first().header)
+    }
+
+    private fun makeOfflineAvailable() {
+        features.value = offlineFeatures(PolarDeviceDataType.PPI)
+    }
+
+    private suspend fun awaitRecordings(viewModel: OfflineRecordingViewModel, expected: List<PolarDeviceDataType>) {
+        withTimeout(5_000) {
+            viewModel.uiOfflineRecordingState.first {
+                it is OfflineRecordingUiState.Enabled && it.recordingFeatures == expected
+            }
+        }
+    }
+
+    @Test
+    fun `refresh waits until offline feature is available`() = runBlocking {
+        // Arrange
+        coEvery { repository.requestOfflineRecordingStatus(id) } returns ResultOfRequest.Success(emptyList())
+        val viewModel = newViewModel()
+
+        // Act and Assert
+        viewModel.refreshOfflineRecordingStatus()
+        coVerify(exactly = 0) { repository.requestOfflineRecordingStatus(any()) }
+
+        makeOfflineAvailable()
+        awaitRecordings(viewModel, emptyList())
+        coVerify(exactly = 1) { repository.requestOfflineRecordingStatus(id) }
+    }
+
+    @Test
+    fun `refresh replaces stale recording status with device status`() = runBlocking {
+        // Arrange
+        val calls = AtomicInteger()
+        coEvery { repository.requestOfflineRecordingStatus(id) } coAnswers {
+            if (calls.incrementAndGet() == 1) ResultOfRequest.Success(listOf(PolarDeviceDataType.PPI))
+            else ResultOfRequest.Success(emptyList())
+        }
+        val viewModel = newViewModel()
+        makeOfflineAvailable()
+        awaitRecordings(viewModel, listOf(PolarDeviceDataType.PPI))
+
+        // Act
+        viewModel.refreshOfflineRecordingStatus()
+        awaitRecordings(viewModel, emptyList())
+
+        // Assert
+        assertEquals(2, calls.get())
+    }
+
+    @Test
+    fun `failed refresh does not present stale status as current`() = runBlocking {
+        // Arrange
+        val calls = AtomicInteger()
+        coEvery { repository.requestOfflineRecordingStatus(id) } coAnswers {
+            if (calls.incrementAndGet() == 1) ResultOfRequest.Success(listOf(PolarDeviceDataType.PPI))
+            else ResultOfRequest.Failure("status unavailable", null)
+        }
+        val viewModel = newViewModel()
+        makeOfflineAvailable()
+        awaitRecordings(viewModel, listOf(PolarDeviceDataType.PPI))
+
+        val error = async(start = CoroutineStart.UNDISPATCHED) { viewModel.uiShowError.first() }
+
+        // Act
+        viewModel.refreshOfflineRecordingStatus()
+        withTimeout(5_000) { error.await() }
+
+        // Assert
+        assertEquals(OfflineRecordingUiState.FetchingStatus, viewModel.uiOfflineRecordingState.value)
+    }
+
+    @Test
+    fun `charging refreshes status and rechecks after device stops recording`() = runBlocking {
+        // Arrange
+        val calls = AtomicInteger()
+        val initialChargingRefresh = CompletableDeferred<Unit>()
+        chargingStates.value = mapOf(id to ChargeState.DISCHARGING_ACTIVE)
+        coEvery { repository.requestOfflineRecordingStatus(id) } coAnswers {
+            when (calls.incrementAndGet()) {
+                2 -> {
+                    initialChargingRefresh.complete(Unit)
+                    ResultOfRequest.Success(listOf(PolarDeviceDataType.PPI))
+                }
+                3 -> ResultOfRequest.Success(emptyList())
+                else -> ResultOfRequest.Success(listOf(PolarDeviceDataType.PPI))
+            }
+        }
+        val viewModel = newViewModel()
+        mainDispatcher.scheduler.advanceTimeBy(151)
+        makeOfflineAvailable()
+        awaitRecordings(viewModel, listOf(PolarDeviceDataType.PPI))
+
+        // Act and Assert
+        chargingStates.value = chargingStates.value + ("other" to ChargeState.CHARGING)
+        coVerify(exactly = 1) { repository.requestOfflineRecordingStatus(id) }
+        chargingStates.value = chargingStates.value + (id to ChargeState.CHARGING)
+        mainDispatcher.scheduler.advanceTimeBy(151)
+        withTimeout(5_000) { initialChargingRefresh.await() }
+        awaitRecordings(viewModel, listOf(PolarDeviceDataType.PPI))
+
+        mainDispatcher.scheduler.advanceTimeBy(1_001)
+        awaitRecordings(viewModel, emptyList())
+        assertEquals(3, calls.get())
+    }
+
+    @Test
+    fun `external power connection refreshes even when charge state does not change`() = runBlocking {
+        // Arrange
+        val calls = AtomicInteger()
+        chargingStates.value = mapOf(id to ChargeState.DISCHARGING_ACTIVE)
+        powerSources.value = mapOf(id to PowerSourcesState(
+            BatteryPresentState.PRESENT, PowerSourceState.NOT_CONNECTED, PowerSourceState.NOT_CONNECTED
+        ))
+        coEvery { repository.requestOfflineRecordingStatus(id) } coAnswers {
+            if (calls.incrementAndGet() == 1) ResultOfRequest.Success(listOf(PolarDeviceDataType.PPI))
+            else ResultOfRequest.Success(emptyList())
+        }
+        val viewModel = newViewModel()
+        mainDispatcher.scheduler.advanceTimeBy(151)
+        makeOfflineAvailable()
+        awaitRecordings(viewModel, listOf(PolarDeviceDataType.PPI))
+
+        // Act
+        powerSources.value = mapOf(id to PowerSourcesState(
+            BatteryPresentState.PRESENT, PowerSourceState.CONNECTED, PowerSourceState.NOT_CONNECTED
+        ))
+        mainDispatcher.scheduler.advanceTimeBy(151)
+        awaitRecordings(viewModel, emptyList())
+
+        // Assert
+        assertEquals(2, calls.get())
+    }
+
+    @Test
+    fun `failed start and failed cleanup refresh actual status`() = runBlocking {
+        // Arrange
+        val calls = AtomicInteger()
+        val refreshed = CompletableDeferred<Unit>()
+        coEvery { repository.requestOfflineRecordingStatus(id) } coAnswers {
+            if (calls.incrementAndGet() == 2) refreshed.complete(Unit)
+            ResultOfRequest.Success(emptyList())
+        }
+        coEvery { repository.startOfflineRecording(id, PolarDeviceDataType.PPI, null) } returns
+            ResultOfRequest.Failure("device in charger", null)
+        coEvery { repository.stopOfflineRecording(id, PolarDeviceDataType.PPI) } returns
+            ResultOfRequest.Failure("already stopped", null)
+        val viewModel = newViewModel()
+        makeOfflineAvailable()
+        awaitRecordings(viewModel, emptyList())
+
+        // Act
+        viewModel.startOfflineRecording(listOf(PolarDeviceDataType.PPI))
+        withTimeout(5_000) { refreshed.await() }
+        awaitRecordings(viewModel, emptyList())
+
+        // Assert
+        coVerify(exactly = 1) { repository.stopOfflineRecording(id, PolarDeviceDataType.PPI) }
+    }
+
+    @Test
+    fun `failed stop refreshes actual status`() = runBlocking {
+        // Arrange
+        val calls = AtomicInteger()
+        val refreshed = CompletableDeferred<Unit>()
+        coEvery { repository.requestOfflineRecordingStatus(id) } coAnswers {
+            if (calls.incrementAndGet() == 2) refreshed.complete(Unit)
+            ResultOfRequest.Success(listOf(PolarDeviceDataType.PPI))
+        }
+        coEvery { repository.stopOfflineRecording(id, PolarDeviceDataType.PPI) } returns
+            ResultOfRequest.Failure("stop failed", null)
+        val viewModel = newViewModel()
+        makeOfflineAvailable()
+        awaitRecordings(viewModel, listOf(PolarDeviceDataType.PPI))
+
+        // Act
+        viewModel.stopOfflineRecording(listOf(PolarDeviceDataType.PPI))
+        withTimeout(5_000) { refreshed.await() }
+
+        // Assert
+        awaitRecordings(viewModel, listOf(PolarDeviceDataType.PPI))
+    }
+
+    @Test
+    fun `recording start waits for in flight refresh`() = runBlocking {
+        // Arrange
+        val calls = AtomicInteger()
+        val refreshStarted = CompletableDeferred<Unit>()
+        val finishRefresh = CompletableDeferred<Unit>()
+        val startCalled = CompletableDeferred<Unit>()
+        coEvery { repository.requestOfflineRecordingStatus(id) } coAnswers {
+            if (calls.incrementAndGet() == 2) {
+                refreshStarted.complete(Unit)
+                finishRefresh.await()
+            }
+            ResultOfRequest.Success(emptyList())
+        }
+        coEvery { repository.startOfflineRecording(id, PolarDeviceDataType.PPI, null) } coAnswers {
+            startCalled.complete(Unit)
+            ResultOfRequest.Success()
+        }
+        val viewModel = newViewModel()
+        makeOfflineAvailable()
+        awaitRecordings(viewModel, emptyList())
+
+        // Act and Assert
+        viewModel.refreshOfflineRecordingStatus()
+        withTimeout(5_000) { refreshStarted.await() }
+        viewModel.startOfflineRecording(listOf(PolarDeviceDataType.PPI))
+        assertNull(withTimeoutOrNull(250) { startCalled.await() })
+        coVerify(exactly = 0) { repository.startOfflineRecording(any(), any(), any()) }
+        finishRefresh.complete(Unit)
+        withTimeout(5_000) { startCalled.await() }
+        awaitRecordings(viewModel, listOf(PolarDeviceDataType.PPI))
     }
 }

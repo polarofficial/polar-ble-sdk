@@ -12,6 +12,7 @@ import com.polar.androidcommunications.api.ble.model.BleDeviceSession
 import com.polar.androidcommunications.api.ble.model.advertisement.BleAdvertisementContent
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpClient
 import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils
+import com.polar.androidcommunications.api.ble.model.gatt.client.psftp.BlePsFtpUtils.PftpResponseError
 import com.polar.androidcommunications.api.ble.model.polar.BlePolarDeviceCapabilitiesUtility
 import com.polar.androidcommunications.enpoints.ble.bluedroid.host.BDScanCallback
 import com.polar.sdk.api.PolarBleApi
@@ -20,11 +21,13 @@ import com.polar.sdk.api.errors.PolarDeviceNotFound
 import com.polar.sdk.api.errors.PolarServiceNotAvailable
 import com.polar.sdk.api.errors.PolarTimeoutException
 import com.polar.sdk.api.model.sleep.PolarSleepAnalysisResult
+import com.polar.sdk.api.model.sleep.PolarSleepFetchResult
 import com.polar.sdk.api.model.sleep.PolarSleepRecordingStatus
 import com.polar.sdk.impl.utils.PolarServiceClientUtils
 import com.polar.sdk.impl.utils.PolarSleepUtils
 import com.polar.sdk.impl.utils.receiveRestApiEvents
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -45,6 +48,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -54,6 +58,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import protocol.PftpError.PbPFtpError
+import protocol.PftpRequest.PbPFtpOperation
+import protocol.PftpResponse.PbPFtpDirectory
+import protocol.PftpResponse.PbPFtpEntry
+import com.google.protobuf.InvalidProtocolBufferException
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -256,6 +266,134 @@ internal class PolarSleepApiImplTest {
             api.getSleep(deviceId, from, to)
             assert(false) { "Expected PolarServiceNotAvailable" }
         } catch (e: PolarServiceNotAvailable) { /* expected */ }
+    }
+
+    @Test
+    fun `getSleepResults distinguishes missing files from transfer and parse failures`() = runTest {
+        val (client, listener) = mockBleConnection(deviceId)
+        val api = PolarSleepApiImpl(listener)
+        val missing = PftpResponseError("missing", PbPFtpError.NO_SUCH_FILE_OR_DIRECTORY.number)
+        val transferFailure = PftpResponseError("timeout", PbPFtpError.TIMEOUT.number)
+        val parseFailure = InvalidProtocolBufferException("invalid sleep protobuf")
+        val valid = mockk<PolarSleepAnalysisResult> { every { sleepStartTime } returns mockk() }
+        val lastDate = to.plusDays(1)
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, from) } throws missing
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, from.plusDays(1)) } throws transferFailure
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, to) } throws parseFailure
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, lastDate) } returns valid
+
+        assertEquals(
+            listOf(
+                PolarSleepFetchResult.NotFound(from),
+                PolarSleepFetchResult.Failure(from.plusDays(1), transferFailure),
+                PolarSleepFetchResult.Failure(to, parseFailure),
+                PolarSleepFetchResult.Available(lastDate, valid)
+            ),
+            api.getSleepResults(deviceId, from, lastDate)
+        )
+        assertEquals(listOf(lastDate), api.getSleep(deviceId, from, lastDate).map { it.date })
+    }
+
+    @Test
+    fun `wide sleep range lists once and only reads dates with a day directory`() = runTest {
+        val (client, listener) = mockBleConnection(deviceId)
+        val lastDate = from.plusDays(7)
+        val valid = mockk<PolarSleepAnalysisResult> { every { sleepStartTime } returns mockk() }
+        val failure = PftpResponseError("timeout", PbPFtpError.TIMEOUT.number)
+        val listing = PbPFtpDirectory.newBuilder()
+            .addAllEntries(listOf("20240208/", "20240201/", "20240202", "SPROF/").map {
+                PbPFtpEntry.newBuilder().setName(it).setSize(0).build()
+            })
+            .build()
+        coEvery { client.request(any()) } answers {
+            val operation = PbPFtpOperation.parseFrom(firstArg<ByteArray>())
+            assertEquals(PbPFtpOperation.Command.GET, operation.command)
+            assertEquals("/U/0/", operation.path)
+            ByteArrayOutputStream().apply { listing.writeTo(this) }
+        }
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, from) } returns valid
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, lastDate) } throws failure
+
+        val outcomes = PolarSleepApiImpl(listener).getSleepResults(deviceId, from, lastDate)
+
+        assertEquals(
+            listOf(PolarSleepFetchResult.Available(from, valid)) +
+                (1L..6L).map { PolarSleepFetchResult.NotFound(from.plusDays(it)) } +
+                PolarSleepFetchResult.Failure(lastDate, failure),
+            outcomes
+        )
+        coVerify(exactly = 1) { client.request(any()) }
+        coVerify(exactly = 2) { PolarSleepUtils.readSleepDataFromDayDirectory(client, any()) }
+    }
+
+    @Test
+    fun `sleep range below threshold reads files without listing directories`() = runTest {
+        val (client, listener) = mockBleConnection(deviceId)
+        val missing = PftpResponseError("missing", PbPFtpError.NO_SUCH_FILE_OR_DIRECTORY.number)
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, any()) } throws missing
+
+        val outcomes = PolarSleepApiImpl(listener).getSleepResults(deviceId, from, from.plusDays(6))
+
+        assertEquals((0L..6L).map { PolarSleepFetchResult.NotFound(from.plusDays(it)) }, outcomes)
+        coVerify(exactly = 0) { client.request(any()) }
+        coVerify(exactly = 7) { PolarSleepUtils.readSleepDataFromDayDirectory(client, any()) }
+    }
+
+    @Test
+    fun `invalid directory listing falls back to direct sleep reads`() = runTest {
+        val (client, listener) = mockBleConnection(deviceId)
+        val lastDate = from.plusDays(7)
+        val valid = mockk<PolarSleepAnalysisResult> { every { sleepStartTime } returns mockk() }
+        coEvery { client.request(any()) } returns ByteArrayOutputStream().apply { write(0) }
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, any()) } returns valid
+
+        val outcomes = PolarSleepApiImpl(listener).getSleepResults(deviceId, from, lastDate)
+
+        assertEquals((0L..7L).map { PolarSleepFetchResult.Available(from.plusDays(it), valid) }, outcomes)
+        coVerify(exactly = 1) { client.request(any()) }
+        coVerify(exactly = 8) { PolarSleepUtils.readSleepDataFromDayDirectory(client, any()) }
+    }
+
+    @Test
+    fun `directory listing cancellation propagates without reading sleep files`() = runTest {
+        val (client, listener) = mockBleConnection(deviceId)
+        val cancellation = CancellationException("cancelled")
+        coEvery { client.request(any()) } throws cancellation
+
+        try {
+            PolarSleepApiImpl(listener).getSleepResults(deviceId, from, from.plusDays(7))
+            Assert.fail("Expected cancellation to propagate")
+        } catch (e: CancellationException) {
+            Assert.assertSame(cancellation, e)
+        }
+        coVerify(exactly = 0) { PolarSleepUtils.readSleepDataFromDayDirectory(client, any()) }
+    }
+
+    @Test
+    fun `getSleepResults reports a result with no start time as a failure`() = runTest {
+        val (client, listener) = mockBleConnection(deviceId)
+        val noStart = mockk<PolarSleepAnalysisResult> { every { sleepStartTime } returns null }
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, from) } returns noStart
+
+        val outcome = PolarSleepApiImpl(listener).getSleepResults(deviceId, from, from).single()
+
+        assertEquals(from, outcome.date)
+        assertTrue(outcome is PolarSleepFetchResult.Failure)
+    }
+
+    @Test
+    fun `getSleepResults propagates cancellation without reading later dates`() = runTest {
+        val (client, listener) = mockBleConnection(deviceId)
+        val cancellation = CancellationException("cancelled")
+        coEvery { PolarSleepUtils.readSleepDataFromDayDirectory(client, from) } throws cancellation
+
+        try {
+            PolarSleepApiImpl(listener).getSleepResults(deviceId, from, to)
+            Assert.fail("Expected cancellation to propagate")
+        } catch (e: CancellationException) {
+            Assert.assertSame(cancellation, e)
+        }
+        coVerify(exactly = 1) { PolarSleepUtils.readSleepDataFromDayDirectory(client, any()) }
     }
 
     // ── getSleepRecordingState ──────────────────────────────────────────────

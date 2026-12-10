@@ -38,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -161,6 +162,84 @@ class OnlineRecordingViewModelTest {
         awaitLatch(streams.ppiStarted, 2)
         assertEquals(2, streams.hrCalls.get())
         assertEquals(2, streams.ppiCalls.get())
+    }
+
+    @Test
+    fun `restart waits through another disconnect while HR is not ready`() {
+        // Arrange
+        val hrFails = CompletableDeferred<Unit>()
+        val streams = StartCounters()
+        val ready = AtomicBoolean(false)
+        every { repository.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_HR) } answers { ready.get() }
+        fakeHrStream(streams) { hrFails.await(); throw PolarDeviceDisconnected() }
+        val viewModel = newViewModel()
+        viewModel.startStream(PolarDeviceDataType.HR)
+        awaitLatch(streams.hrStarted, 1)
+        hrFails.complete(Unit)
+        awaitStopped(viewModel, PolarDeviceDataType.HR)
+        connectionStatus.value = DeviceConnectionState.DeviceConnected(deviceId)
+        verify { repository.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_HR) }
+
+        // Act
+        connectionStatus.value = DeviceConnectionState.DeviceNotConnected(deviceId)
+        ready.set(true)
+        connectionStatus.value = DeviceConnectionState.DeviceConnected(deviceId)
+
+        // Assert
+        awaitLatch(streams.hrStarted, 2)
+        assertEquals(2, streams.hrCalls.get())
+        verify(exactly = 0) { collector.finalizeAllStreams() }
+    }
+
+    @Test
+    fun `stop stream cancels a restart waiting for HR readiness`() {
+        // Arrange
+        val hrFails = CompletableDeferred<Unit>()
+        val streams = StartCounters()
+        val ready = AtomicBoolean(false)
+        every { repository.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_HR) } answers { ready.get() }
+        fakeHrStream(streams) { hrFails.await(); throw PolarDeviceDisconnected() }
+        val viewModel = newViewModel()
+        viewModel.startStream(PolarDeviceDataType.HR)
+        awaitLatch(streams.hrStarted, 1)
+        hrFails.complete(Unit)
+        awaitStopped(viewModel, PolarDeviceDataType.HR)
+        connectionStatus.value = DeviceConnectionState.DeviceConnected(deviceId)
+        verify { repository.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_HR) }
+
+        // Act
+        viewModel.stopStream(PolarDeviceDataType.HR)
+        ready.set(true)
+        mainDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        assertEquals(1, streams.hrCalls.get())
+    }
+
+    @Test
+    fun `explicit disconnect cancels a restart waiting for HR readiness`() {
+        // Arrange
+        val hrFails = CompletableDeferred<Unit>()
+        val streams = StartCounters()
+        val ready = AtomicBoolean(false)
+        every { repository.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_HR) } answers { ready.get() }
+        fakeHrStream(streams) { hrFails.await(); throw PolarDeviceDisconnected() }
+        val viewModel = newViewModel()
+        viewModel.startStream(PolarDeviceDataType.HR)
+        awaitLatch(streams.hrStarted, 1)
+        hrFails.complete(Unit)
+        awaitStopped(viewModel, PolarDeviceDataType.HR)
+        connectionStatus.value = DeviceConnectionState.DeviceConnected(deviceId)
+        verify { repository.isFeatureReady(deviceId, PolarBleApi.PolarBleSdkFeature.FEATURE_HR) }
+
+        // Act
+        connectionStatus.value = DeviceConnectionState.DeviceDisconnecting(deviceId)
+        ready.set(true)
+        connectionStatus.value = DeviceConnectionState.DeviceConnected(deviceId)
+        mainDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        assertEquals(1, streams.hrCalls.get())
     }
 
     @Test

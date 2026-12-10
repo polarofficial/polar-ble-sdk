@@ -24,14 +24,11 @@ class ChannelUtils private constructor() {
         }
 
         fun <T : Any> postError(list: AtomicSet<Channel<T>>, throwable: Throwable) {
-            if (throwable != null) {
-                val objects = list.objects()
-                for (channel in objects) {
-                    val cancellationEx = CancellationException("Channel closed due to error", throwable)
-                    channel.cancel(cancellationEx)
-                }
+            val objects = list.drain()
+            for (channel in objects) {
+                val cancellationEx = CancellationException("Channel closed due to error", throwable)
+                channel.cancel(cancellationEx)
             }
-            list.clear()
         }
 
         fun <T : Any> updateView(obj: T) {
@@ -46,11 +43,10 @@ class ChannelUtils private constructor() {
         }
 
         fun <T : Any> complete(list: AtomicSet<Channel<T>>) {
-            val objects = list.objects()
+            val objects = list.drain()
             for (channel in objects) {
                 channel.close()
             }
-            list.clear()
         }
 
         /**

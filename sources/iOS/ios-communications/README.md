@@ -60,6 +60,36 @@ iOS Communications XCode project (i.e. `iOSCommunications.xcworkspace`) contains
     <string>Needs BLE permission</string>
     ```
 
+### On-demand heart rate notifications
+
+The SDK subscribes to heart rate notifications on connection by default. To request them
+only while heart rate streams are active:
+
+```swift
+var options = PolarBleSdkOptions()
+options.automaticallySubscribeToHrNotifications = false
+let api = PolarBleApiDefaultImpl.polarImplementation(
+    DispatchQueue.main, features: [.feature_hr], options: options
+)
+```
+
+In this mode, the automatic heart rate observer callback is not delivered. The first
+`startHrStreaming` consumer enables notifications; they are disabled when the last
+consumer ends. `stopHrStreaming` stops all heart rate streams for that device and
+waits for the disable request. Notification errors are reported to the stream or stop
+call.
+
+If a notification request times out, further HR notification requests fail until the
+pending callback arrives or the device disconnects. The SDK cannot cancel the
+underlying CoreBluetooth request safely; reconnect if the callback never arrives.
+
+Disabling notifications may reduce background processing and battery use. While HR
+notifications are disabled, they cannot wake an app using the Bluetooth background
+mode. Other notifications, connection events and system events can still wake the app.
+The actual battery effect depends on the device and app. After each service discovery,
+the SDK disables a restored HR subscription when no stream is active, and enables it
+again when a stream is active. An error does not confirm that notifications are off.
+
 ## Debugging
 
 To debug the iOS communications or Polar BLE SDK target follow the steps provided below:

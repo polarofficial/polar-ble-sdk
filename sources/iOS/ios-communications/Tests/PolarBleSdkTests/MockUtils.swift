@@ -13,18 +13,24 @@ class PolarBleApiImplWithMockSession: PolarBleApiImpl {
     
     init(mockDeviceSession: MockBleDeviceSession) {
         self.mockDeviceSession = mockDeviceSession
-        super.init(DispatchQueue(label: "test"), features: [], restoreIdentifier: nil)
+        super.init(DispatchQueue(label: "test"), features: [], restoreIdentifier: nil, options: PolarBleSdkOptions())
         // Ensure file-based APIs (via fileUtils) resolve sessions from the mock service utils.
         self.fileUtils = PolarFileUtils(listener: _serviceUtils.mockListener, serviceClientUtils: _serviceUtils)
     }
     let mockDeviceSession: MockBleDeviceSession
+    let sessionStates = PassthroughSubject<(session: BleDeviceSession, state: BleDeviceSession.DeviceSessionState), Error>()
     
     private lazy var _serviceUtils: MockPolarServiceClientUtils = {
         MockPolarServiceClientUtils(listener: MockCBDeviceListenerImpl(), session: mockDeviceSession)
     }()
     
     override var serviceClientUtils: PolarServiceClientUtils {
-        return _serviceUtils
+        get { _serviceUtils }
+        set { }
+    }
+
+    override var deviceSessionStateChanges: AnyPublisher<(session: BleDeviceSession, state: BleDeviceSession.DeviceSessionState), Error> {
+        sessionStates.eraseToAnyPublisher()
     }
 }
 
@@ -35,12 +41,13 @@ class PolarBleApiImplWithMockH10Session: PolarBleApiImpl {
     
     init(mockDeviceSession: MockH10BleDeviceSession) {
         self.mockDeviceSession = mockDeviceSession
-        super.init(DispatchQueue(label: "test"), features: [], restoreIdentifier: nil)
+        super.init(DispatchQueue(label: "test"), features: [], restoreIdentifier: nil, options: PolarBleSdkOptions())
     }
     let mockDeviceSession: MockH10BleDeviceSession
     
     override var serviceClientUtils: PolarServiceClientUtils {
-        return MockPolarH10ServiceClientUtils(listener: MockCBDeviceListenerImpl(), session: mockDeviceSession)
+        get { MockPolarH10ServiceClientUtils(listener: MockCBDeviceListenerImpl(), session: mockDeviceSession) }
+        set { }
     }
 }
 
@@ -140,6 +147,18 @@ class MockH10BleDeviceSession: BleDeviceSession {
     }
     let mockFtpClient: MockBlePsFtpClient
     private let ftpClient: BleGattClientBase
+    private var storedState = DeviceSessionState.sessionClosed
+    private var stateReads = 0
+    /// When set, `state` reports `.sessionOpenPark` after this many reads. This simulates a state update that arrives late.
+    var parkAfterStateReads: Int?
+    public override var state: DeviceSessionState {
+        get {
+            stateReads += 1
+            if let limit = parkAfterStateReads, stateReads > limit { return .sessionOpenPark }
+            return storedState
+        }
+        set { storedState = newValue }
+    }
     public override func fetchGattClient(_ serviceUuid: CBUUID) -> BleGattClientBase? {
         if serviceUuid == BlePsFtpClient.PSFTP_SERVICE {
             return ftpClient
@@ -166,7 +185,7 @@ class MockBleDeviceSession: BleDeviceSession {
     }
 }
 
-class MockPolarGattServiceTransmitter: BleAttributeTransportProtocol {
+class MockPolarGattServiceTransmitter: BleAttributeTransportProtocol, BleConditionalNotificationTransport {
     var mockConnectionStatus: Bool = true
     var setCharacteristicsNotifyCache: [(characteristicUuid: CBUUID, notify: Bool)] = []
     
@@ -193,6 +212,14 @@ class MockPolarGattServiceTransmitter: BleAttributeTransportProtocol {
     func setCharacteristicNotify(_ parent: BleGattClientBase, serviceUuid: CBUUID, characteristicUuid: CBUUID, notify: Bool) throws {
         setCharacteristicsNotifyCache.append((characteristicUuid, notify))
         parent.notifyDescriptorWritten(characteristicUuid, enabled: notify, err: 0)
+    }
+
+    func setCharacteristicNotify(
+        _ parent: BleGattClientBase, serviceUuid: CBUUID, characteristicUuid: CBUUID,
+        notify: Bool, ifCurrent: @escaping () -> Bool
+    ) throws {
+        guard ifCurrent() else { throw BleGattException.gattDisconnected }
+        try setCharacteristicNotify(parent, serviceUuid: serviceUuid, characteristicUuid: characteristicUuid, notify: notify)
     }
     
     func attributeOperationStarted(){
@@ -453,7 +480,7 @@ class MockPfcBleApiImpl: PolarBleApiImpl {
     
     init(mockPfcSession: MockPfcBleDeviceSession) {
         pfcSession = mockPfcSession
-        super.init(DispatchQueue(label: "test.pfc"), features: [], restoreIdentifier: nil)
+        super.init(DispatchQueue(label: "test.pfc"), features: [], restoreIdentifier: nil, options: PolarBleSdkOptions())
     }
     
     let pfcSession: MockPfcBleDeviceSession
@@ -464,7 +491,10 @@ class MockPfcBleApiImpl: PolarBleApiImpl {
         return utils
     }()
     
-    override var serviceClientUtils: PolarServiceClientUtils { _pfcServiceUtils }
+    override var serviceClientUtils: PolarServiceClientUtils {
+        get { _pfcServiceUtils }
+        set { }
+    }
     
     /// Exposes the mock utils so individual tests can modify `stubSession` or `stubError`.
     var pfcServiceUtils: MockPfcServiceClientUtils { _pfcServiceUtils }
@@ -628,7 +658,7 @@ class MockPmdBleApiImpl: PolarBleApiImpl {
     
     init(mockPmdSession: MockPmdBleDeviceSession) {
         self.mockPmdSession = mockPmdSession
-        super.init(DispatchQueue(label: "test.pmd"), features: [], restoreIdentifier: nil)
+        super.init(DispatchQueue(label: "test.pmd"), features: [], restoreIdentifier: nil, options: PolarBleSdkOptions())
     }
     
     let mockPmdSession: MockPmdBleDeviceSession
@@ -639,7 +669,10 @@ class MockPmdBleApiImpl: PolarBleApiImpl {
         return utils
     }()
     
-    override var serviceClientUtils: PolarServiceClientUtils { _pmdServiceUtils }
+    override var serviceClientUtils: PolarServiceClientUtils {
+        get { _pmdServiceUtils }
+        set { }
+    }
     
     var pmdServiceUtils: MockPmdServiceClientUtils { _pmdServiceUtils }
 }
@@ -651,7 +684,7 @@ class PolarBleApiImplWithNoFtpSession: PolarBleApiImpl {
     
     init(mockDeviceSession: MockNoFtpClientBleDeviceSession) {
         self.mockDeviceSession = mockDeviceSession
-        super.init(DispatchQueue(label: "test.noftp"), features: [], restoreIdentifier: nil)
+        super.init(DispatchQueue(label: "test.noftp"), features: [], restoreIdentifier: nil, options: PolarBleSdkOptions())
         self.fileUtils = PolarFileUtils(listener: _serviceUtils.mockListener, serviceClientUtils: _serviceUtils)
     }
     
@@ -661,7 +694,10 @@ class PolarBleApiImplWithNoFtpSession: PolarBleApiImpl {
         MockNoFtpClientPolarServiceClientUtils(listener: MockCBDeviceListenerImpl(), session: mockDeviceSession)
     }()
     
-    override var serviceClientUtils: PolarServiceClientUtils { _serviceUtils }
+    override var serviceClientUtils: PolarServiceClientUtils {
+        get { _serviceUtils }
+        set { }
+    }
 }
 
 class MockMultiClientBleDeviceSession: BleDeviceSession {
@@ -777,15 +813,18 @@ class MockDynamicBleApiImpl: PolarBleApiImpl {
         fatalError("use init(serviceUtils:)")
     }
     
-    init(serviceUtils: MockDynamicServiceClientUtils) {
+    init(serviceUtils: MockDynamicServiceClientUtils, options: PolarBleSdkOptions = PolarBleSdkOptions()) {
         self.injectedServiceUtils = serviceUtils
-        super.init(DispatchQueue(label: "test.dynamic"), features: [], restoreIdentifier: nil)
+        super.init(DispatchQueue(label: "test.dynamic"), features: [], restoreIdentifier: nil, options: options)
         self.fileUtils = PolarFileUtils(listener: serviceUtils.listener!, serviceClientUtils: serviceUtils)
     }
     
     let injectedServiceUtils: MockDynamicServiceClientUtils
     
-    override var serviceClientUtils: PolarServiceClientUtils { injectedServiceUtils }
+    override var serviceClientUtils: PolarServiceClientUtils {
+        get { injectedServiceUtils }
+        set { }
+    }
 }
 
 class MockPolarFileUtils: PolarFileUtils {
@@ -1135,6 +1174,10 @@ class MockMdsBleDeviceSession: BleDeviceSession {
     override func fetchGattClient(_ serviceUuid: CBUUID) -> BleGattClientBase? {
         serviceUuid == BleMdsClient.MDS_SERVICE ? mdsClientBase : nil
     }
+
+    override func monitorServicesDiscovered(_ checkConnection: Bool) -> AsyncThrowingStream<CBUUID, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
 }
 
 // MARK: - ServiceClientUtils stub for MDS tests
@@ -1162,6 +1205,53 @@ class MockMdsServiceClientUtils: PolarServiceClientUtils {
     }
 }
 
+// MARK: - Dependency injection for PolarBleApiImpl
+
+extension PolarBleApiImpl {
+    /// Replacement parts for unit tests. A part that is nil keeps the real implementation.
+    struct Dependencies {
+        var serviceClientUtils: PolarServiceClientUtils?
+    }
+
+    /// Creates the API with the real implementation, and replaces only the parts in `dependencies`.
+    /// Use this in unit tests instead of a subclass of `PolarBleApiImpl`.
+    convenience init(_ queue: DispatchQueue, features: Set<PolarBleSdkFeature> = [], restoreIdentifier: String? = nil, dependencies: Dependencies) {
+        self.init(queue, features: features, restoreIdentifier: restoreIdentifier)
+        if let serviceClientUtils = dependencies.serviceClientUtils {
+            self.serviceClientUtils = serviceClientUtils
+        }
+    }
+}
+
+// MARK: - Stubs for connectToDevice tests
+
+/// An open session without any GATT client. It does not use CoreBluetooth.
+class MockOpenBleDeviceSession: BleDeviceSession {
+    init() {
+        super.init(UUID())
+        state = .sessionOpen
+    }
+
+    override func isConnectable() -> Bool { true }
+
+    override func fetchGattClient(_ serviceUuid: CBUUID) -> BleGattClientBase? { nil }
+
+    override func monitorServicesDiscovered(_ checkConnection: Bool) -> AsyncThrowingStream<CBUUID, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+}
+
+/// Returns one fixed session from `fetchSession`. Everything else keeps the real behavior.
+class StubSessionServiceClientUtils: PolarServiceClientUtils {
+    var stubSession: BleDeviceSession?
+
+    required init(listener: CBDeviceListenerImpl) {
+        super.init(listener: listener)
+    }
+
+    override func fetchSession(_ identifier: String) throws -> BleDeviceSession? { stubSession }
+}
+
 // MARK: - PolarBleApiImpl subclass for Memfault tests
 
 class MockMdsBleApiImpl: PolarBleApiImpl {
@@ -1171,7 +1261,7 @@ class MockMdsBleApiImpl: PolarBleApiImpl {
     
     init(mockMdsSession: MockMdsBleDeviceSession) {
         self.mockMdsSession = mockMdsSession
-        super.init(DispatchQueue(label: "test.mds"), features: [], restoreIdentifier: nil)
+        super.init(DispatchQueue(label: "test.mds"), features: [], restoreIdentifier: nil, options: PolarBleSdkOptions())
     }
     
     let mockMdsSession: MockMdsBleDeviceSession
@@ -1182,7 +1272,10 @@ class MockMdsBleApiImpl: PolarBleApiImpl {
         return utils
     }()
     
-    override var serviceClientUtils: PolarServiceClientUtils { _mdsServiceUtils }
+    override var serviceClientUtils: PolarServiceClientUtils {
+        get { _mdsServiceUtils }
+        set { }
+    }
 }
 
 class MockPolarBleLowLevelApi: PolarBleLowLevelApi {

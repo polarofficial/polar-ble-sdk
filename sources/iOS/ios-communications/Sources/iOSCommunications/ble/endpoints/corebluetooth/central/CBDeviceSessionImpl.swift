@@ -2,30 +2,34 @@ import Foundation
 import CoreBluetooth
 import Combine
 
-class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeTransportProtocol {
+class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeTransportProtocol, BleConditionalNotificationTransport {
+    typealias NotifyRequest = (characteristic: CBCharacteristic, enabled: Bool, automatic: Bool)
+
+    private enum SecurityRetryOperation {
+        case read(CBCharacteristic)
+        case notify(CBCharacteristic, Bool)
+    }
+
     // Polar devices consistently expose the standard Heart Rate service. Do not
     // rely on services from the latest advertisement.
     static let systemConnectionService = BleHrClient.HR_SERVICE
 
-    private(set) var peripheral: CBPeripheral
+    private(set) var peripheral: CBPeripheralOperations
     private let central: CBCentralManager
     private let scanner: CBScanningProtocol
     private let serviceMonitors = StreamContinuationList<CBUUID>()
     private var serviceCount = AtomicInteger.init(initialValue: 0)
-    private var attNotifyQueue = AtomicList<CBCharacteristic>()
+    private var attNotifyQueue = AtomicList<NotifyRequest>()
     private var securityRetryWorkItem: DispatchWorkItem?
-    private enum SecurityRetryOperation {
-        case read(CBCharacteristic)
-        case notify(CBCharacteristic)
-    }
     private var pendingSecurityOperation: SecurityRetryOperation?
     private let queueBle: DispatchQueue
     private let queue: DispatchQueue
+    private var connectionActive = false
     
     // non nil if there is a pending write-without-response waiting for peripheralIsReady callback
     fileprivate var pendingWriteData: (packet: Data, characteristic: CBCharacteristic, parent: BleGattClientBase, characteristicUuid: CBUUID)?
     
-    init(peripheral: CBPeripheral,
+    init(peripheral: CBPeripheralOperations,
          central: CBCentralManager,
          scanner: CBScanningProtocol,
          factory: BleGattClientFactory,
@@ -94,12 +98,17 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
     }
 
     func connected() {
+        if isBleQueue() {
+            connectionActive = true
+        } else {
+            queueBle.sync { connectionActive = true }
+        }
         if peripheral.services == nil || peripheral.services?.count == 0 {
             peripheral.delegate = self
             peripheral.discoverServices(nil)
         } else {
             BleLogger.trace("Using cached services")
-            self.peripheral(peripheral, didDiscoverServices: nil)
+            handleDiscoveredServices(peripheral, error: nil)
         }
     }
 
@@ -109,10 +118,20 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
         peripheral.discoverServices(nil)
     }
     
+    /// Rejects connection-scoped requests until the next `connected()` and lets each client invalidate its own scope.
+    func invalidateConnectionScopedRequests() {
+        let invalidate = {
+            self.connectionActive = false
+            self.securityRetryWorkItem?.cancel()
+            self.securityRetryWorkItem = nil
+            self.pendingSecurityOperation = nil
+            self.gattClients.forEach { $0.invalidateConnectionScope() }
+        }
+        if isBleQueue() { invalidate() } else { queueBle.sync(execute: invalidate) }
+    }
+
     func reset() {
-        securityRetryWorkItem?.cancel()
-        securityRetryWorkItem = nil
-        pendingSecurityOperation = nil
+        invalidateConnectionScopedRequests()
         // Dropped before clients are torn down (which can wait): a parked write of the old connection must not be
         // replayed by peripheralIsReady while automatic reconnection is already running.
         if isBleQueue() {
@@ -176,13 +195,47 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
 
     // from BleGattTransmitter
     func setCharacteristicNotify(_ parent: BleGattClientBase, serviceUuid: CBUUID, characteristicUuid: CBUUID, notify: Bool) throws {
-        
+        if isBleQueue() {
+            try enqueueCharacteristicNotify(serviceUuid: serviceUuid, characteristicUuid: characteristicUuid, notify: notify)
+        } else {
+            try queueBle.sync {
+                try enqueueCharacteristicNotify(serviceUuid: serviceUuid, characteristicUuid: characteristicUuid, notify: notify)
+            }
+        }
+    }
+
+    func setCharacteristicNotify(
+        _ parent: BleGattClientBase, serviceUuid: CBUUID, characteristicUuid: CBUUID,
+        notify: Bool, ifCurrent: @escaping () -> Bool
+    ) throws {
+        let enqueue = {
+            try Self.submitConnectionScoped(connectionActive: self.connectionActive, ifCurrent: ifCurrent) {
+                try self.enqueueCharacteristicNotify(serviceUuid: serviceUuid, characteristicUuid: characteristicUuid, notify: notify)
+            }
+        }
+        if isBleQueue() {
+            try enqueue()
+        } else {
+            try queueBle.sync(execute: enqueue)
+        }
+    }
+
+    /// Runs `submit` only while the connection is active and the request still belongs to it.
+    /// Call on `queueBle`, so that a disconnect cannot run between the check and the submission.
+    static func submitConnectionScoped(connectionActive: Bool, ifCurrent: () -> Bool, submit: () throws -> Void) throws {
+        guard connectionActive, ifCurrent() else {
+            throw BleGattException.gattDisconnected
+        }
+        try submit()
+    }
+
+    private func enqueueCharacteristicNotify(serviceUuid: CBUUID, characteristicUuid: CBUUID, notify: Bool) throws {
         if peripheral.state == CBPeripheralState.connected {
             if let service = fetchService(serviceUuid) {
                 if let characteristic = fetchCharacteristic(service, characteristicUuid: characteristicUuid) {
-                    attNotifyQueue.append(characteristic)
+                    attNotifyQueue.append((characteristic, notify, false))
                     if attNotifyQueue.size() == 1 {
-                        self.sendNextAttNotify(false, enableNotify: notify)
+                        self.sendNextAttNotify(false)
                     }
                     return
                 }
@@ -289,15 +342,49 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
         return String.init(cString: __dispatch_queue_get_label(nil)) == queueBle.label
     }
     
-    func sendNextAttNotify(_ remove: Bool, enableNotify enabled: Bool = true) {
-        if(remove && attNotifyQueue.size() > 0){
-            attNotifyQueue.remove({ (item) -> Bool in
-                return item === attNotifyQueue.items[0]
-            })
+    func sendNextAttNotify(_ remove: Bool) {
+        Self.sendNextAttNotify(attNotifyQueue, remove: remove) { [peripheral] enabled, characteristic in
+            peripheral.setNotifyValue(enabled, for: characteristic)
         }
-        if let chr = attNotifyQueue.items.first {
-            BleLogger.trace("send next att notify: \(chr.description)")
-            peripheral.setNotifyValue(enabled, for: chr)
+    }
+
+    static func sendNextAttNotify(_ queue: AtomicList<NotifyRequest>, remove: Bool,
+                                  send: (Bool, CBCharacteristic) -> Void) {
+        if remove {
+            _ = try? queue.pop()
+        }
+        if let request = queue.list().first {
+            BleLogger.trace("send next att notify: \(request.characteristic.description), enabled: \(request.enabled)")
+            send(request.enabled, request.characteristic)
+        }
+    }
+
+    static func handleNotificationCallback(
+        _ queue: AtomicList<NotifyRequest>,
+        characteristic: CBCharacteristic, isNotifying: Bool, errorCode: Int,
+        retry: (Bool) -> Bool, deliver: (Bool, Int, Bool) -> Void, send: (Bool, CBCharacteristic) -> Void
+    ) {
+        guard let request = queue.list().first, request.characteristic === characteristic else {
+            BleLogger.error("Unexpected notification callback for \(characteristic.uuid.uuidString)")
+            return
+        }
+        if retry(request.enabled) { return }
+        let result = errorCode == 0 && request.enabled != isNotifying ? -1 : errorCode
+        if errorCode == 0 && result != 0 {
+            BleLogger.error("Unexpected notification state for \(characteristic.uuid.uuidString)")
+        }
+        deliver(request.enabled, result, request.automatic)
+        sendNextAttNotify(queue, remove: true, send: send)
+    }
+
+    static func deliverNotification(
+        to client: BleGattClientBase, characteristic: CBUUID, enabled: Bool, status: Int, automatic: Bool
+    ) {
+        guard client.containsCharacteristic(characteristic) else { return }
+        if automatic {
+            client.notifyAutomaticDescriptorWritten(characteristic, enabled: enabled, err: status)
+        } else {
+            client.notifyDescriptorWritten(characteristic, enabled: enabled, err: status)
         }
     }
     
@@ -335,7 +422,7 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
         self.rssi = RSSI.intValue
     }
     
-    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+    func handleDiscoveredServices(_ peripheral: CBPeripheralOperations, error: Error?) {
         BleLogger.trace_if_error("didDiscoverServices: ", error: error)
         handlePeripheralError(error)
         if error == nil {
@@ -368,7 +455,7 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
         BleLogger.trace("didDiscoverIncludedServicesForService")
     }
     
-    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+    func handleDiscoveredCharacteristics(_ peripheral: CBPeripheralOperations, service: CBService, error: Error?) {
         BleLogger.trace_if_error("didDiscoverCharacteristicsForService: ", error: error)
         handlePeripheralError(error)
         if error == nil {
@@ -378,8 +465,8 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
                     for chr in chrs {
                         if client.containsCharacteristic(chr.uuid) {
                             client.processCharacteristicDiscovered(chr.uuid, properties: chr.properties.rawValue)
-                            if client.containsNotifyCharacteristic(chr.uuid) {
-                                attNotifyQueue.append(chr)
+                            if client.automaticallyEnablesNotification(chr.uuid) {
+                                attNotifyQueue.append((chr, true, true))
                                 if attNotifyQueue.size() == 1 {
                                     self.sendNextAttNotify(false)
                                 }
@@ -403,7 +490,7 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
         }
     }
     
-    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+    func handleUpdatedValue(_ characteristic: CBCharacteristic, error: Error?) {
         BleLogger.trace_if_error("didUpdateValueFor \(characteristic.uuid): ", error: error)
         handlePeripheralError(error)
         if let error,
@@ -432,23 +519,37 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
         }
     }
     
-    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+    func handleUpdatedNotificationState(
+        _ peripheral: CBPeripheralOperations, characteristic: CBCharacteristic,
+        isNotifying: Bool, serviceUuid: CBUUID?, error: Error?
+    ) {
         BleLogger.trace_if_error("didUpdateNotificationStateForCharacteristic \(characteristic.uuid.uuidString): ", error: error)
-        handlePeripheralError(error)
-        if let error,
-           (error as NSError).domain == CBATTError.errorDomain,
-           CBATTError(_nsError: error as NSError).code == .insufficientEncryption,
-           !hasEstablishedConnection {
-            retryInitialSecurityOperation(.notify(characteristic))
+        guard connectionActive else {
+            BleLogger.trace("Ignoring notification callback after connection invalidation")
+            return
         }
         let errorCode = (error as NSError?)?.code ?? 0
-        if let serviceUuid = characteristic.service?.uuid, let client = fetchGattClient(serviceUuid) {
-            if client.containsCharacteristic(characteristic.uuid) {
-                let isNotifying = errorCode == 0 ? characteristic.isNotifying : false
-                client.notifyDescriptorWritten(characteristic.uuid, enabled: isNotifying, err: errorCode)
+        handlePeripheralError(error)
+        Self.handleNotificationCallback(
+            attNotifyQueue, characteristic: characteristic, isNotifying: isNotifying, errorCode: errorCode,
+            retry: { enabled in
+                guard let error,
+                      (error as NSError).domain == CBATTError.errorDomain,
+                      CBATTError(_nsError: error as NSError).code == .insufficientEncryption,
+                      !self.hasEstablishedConnection else { return false }
+                return self.retryInitialSecurityOperation(.notify(characteristic, enabled))
+            },
+            deliver: { enabled, status, automatic in
+                if let serviceUuid, let client = self.fetchGattClient(serviceUuid) {
+                    Self.deliverNotification(
+                        to: client, characteristic: characteristic.uuid, enabled: enabled, status: status, automatic: automatic
+                    )
+                }
+            },
+            send: { enabled, next in
+                peripheral.setNotifyValue(enabled, for: next)
             }
-        }
-        sendNextAttNotify(true)
+        )
     }
     
     func peripheral(_ peripheral: CBPeripheral, didDiscoverDescriptorsFor characteristic: CBCharacteristic, error: Error?) {
@@ -485,8 +586,8 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
                 }
                 attNotifyQueue.removeAll()
                 serviceCount.set(0)
-                central.cancelPeripheralConnection(peripheral)
-                central.delegate?.centralManager?(central, didDisconnectPeripheral: peripheral, error: cbAttError)
+                peripheral.cancelConnection(using: central)
+                peripheral.notifyDisconnected(using: central, error: cbAttError)
                 return
             }
         }
@@ -497,8 +598,8 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
                 BleLogger.trace("Special handling needed for security re-establish")
                 attNotifyQueue.removeAll()
                 serviceCount.set(0)
-                central.cancelPeripheralConnection(peripheral)
-                central.delegate?.centralManager?(central, didDisconnectPeripheral: peripheral, error: cbError)
+                peripheral.cancelConnection(using: central)
+                peripheral.notifyDisconnected(using: central, error: cbError)
                 return
             }
             if cbError.code == .uuidNotAllowed {
@@ -523,26 +624,28 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
 
     func requestDisconnect() {
         BleLogger.trace("Disconnect requested by GATT client")
-        central.cancelPeripheralConnection(peripheral)
+        peripheral.cancelConnection(using: central)
     }
 
-    private func retryInitialSecurityOperation(_ operation: SecurityRetryOperation) {
-        // Several protected characteristics can fail in the same callback
-        // burst. Treat that burst as one recovery attempt, otherwise the retry
-        // budget is exhausted before the first retry is sent.
+    @discardableResult
+    private func retryInitialSecurityOperation(_ operation: SecurityRetryOperation) -> Bool {
+        guard connectionActive else {
+            BleLogger.trace("Ignoring security retry after connection invalidation")
+            return false
+        }
         guard securityRetryWorkItem == nil else {
             BleLogger.trace("Security recovery already scheduled; preserving the first failed operation")
-            return
+            return false
         }
         pendingSecurityOperation = operation
         if recordSecurityRecoveryAttempt() {
-            central.cancelPeripheralConnection(peripheral)
+            peripheral.cancelConnection(using: central)
             let encryptionError = NSError(
                 domain: CBATTError.errorDomain,
                 code: CBATTError.Code.insufficientEncryption.rawValue
             )
-            central.delegate?.centralManager?(central, didDisconnectPeripheral: peripheral, error: encryptionError)
-            return
+            peripheral.notifyDisconnected(using: central, error: encryptionError)
+            return true
         }
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
@@ -554,13 +657,14 @@ class CBDeviceSessionImpl: BleDeviceSession, CBPeripheralDelegate, BleAttributeT
             case .read(let characteristic):
                 BleLogger.trace("Retrying protected read after security recovery: \(characteristic.uuid.uuidString)")
                 self.peripheral.readValue(for: characteristic)
-            case .notify(let characteristic):
+            case .notify(let characteristic, let enabled):
                 BleLogger.trace("Retrying protected notification after security recovery: \(characteristic.uuid.uuidString)")
-                self.peripheral.setNotifyValue(true, for: characteristic)
+                self.peripheral.setNotifyValue(enabled, for: characteristic)
             }
         }
         securityRetryWorkItem = workItem
-        queue.asyncAfter(deadline: .now() + 0.5, execute: workItem)
+        queueBle.asyncAfter(deadline: .now() + 0.5, execute: workItem)
+        return true
     }
 }
 

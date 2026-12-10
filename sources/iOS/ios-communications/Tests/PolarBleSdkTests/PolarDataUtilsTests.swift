@@ -47,6 +47,10 @@ final class PolarDataUtilsTests: XCTestCase {
         XCTAssertEqual(.pressure, PolarDataUtils.mapToPmdClientMeasurementType(from: .pressure))
     }
 
+    func testMapToPmdClientMeasurementType_derivedMeasurement() {
+        XCTAssertEqual(.derivedMeasurement, PolarDataUtils.mapToPmdClientMeasurementType(from: .derivedMeasurement))
+    }
+
     // MARK: - mapToPolarFeature – all supported types
 
     func testMapToPolarFeature_ecg() throws {
@@ -55,6 +59,10 @@ final class PolarDataUtilsTests: XCTestCase {
 
     func testMapToPolarFeature_acc() throws {
         XCTAssertEqual(.acc, try PolarDataUtils.mapToPolarFeature(from: .acc))
+    }
+
+    func testMapToPolarFeature_derivedMeasurement() throws {
+        XCTAssertEqual(.derivedMeasurement, try PolarDataUtils.mapToPolarFeature(from: .derivedMeasurement))
     }
 
     func testMapToPolarFeature_ppg() throws {

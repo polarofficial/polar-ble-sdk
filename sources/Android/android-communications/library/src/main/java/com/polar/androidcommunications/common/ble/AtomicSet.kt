@@ -14,6 +14,13 @@ class AtomicSet<Any : kotlin.Any> {
     }
 
     @Synchronized
+    fun drain(): Set<Any> {
+        val drained = HashSet(items)
+        items.clear()
+        return drained
+    }
+
+    @Synchronized
     fun add(`object`: Any?): Boolean {
         if (`object` != null && !items.contains(`object`)) {
             items.add(`object`)

@@ -242,7 +242,7 @@ final class PolarBleApiImplSleepTests: XCTestCase {
         let result = try await api.getSleep(identifier: deviceId, fromDate: day, toDate: day)
 
         XCTAssertTrue(result.isEmpty)
-        XCTAssertEqual(mockClient.requestCalls.count, 2)
+        XCTAssertEqual(mockClient.requestCalls.count, 1)
     }
 
     func test_getSleep_multiDay_queriesEachDayAndReturnsEmptyWithoutDecodableData() async throws {
@@ -255,7 +255,134 @@ final class PolarBleApiImplSleepTests: XCTestCase {
         let result = try await api.getSleep(identifier: deviceId, fromDate: from, toDate: to)
 
         XCTAssertTrue(result.isEmpty)
-        XCTAssertEqual(mockClient.requestCalls.count, 6)
+        XCTAssertEqual(mockClient.requestCalls.count, 3)
+    }
+
+    func test_getSleepResults_whenFromDateAfterToDate_returnsEmptyWithoutReadingDevice() async throws {
+        let from = makeUtcDate(year: 2026, month: 7, day: 2)
+        let to = makeUtcDate(year: 2026, month: 7, day: 1)
+
+        let outcomes = try await api.getSleepResults(identifier: deviceId, fromDate: from, toDate: to)
+
+        XCTAssertTrue(outcomes.isEmpty)
+        XCTAssertTrue(mockClient.requestCalls.isEmpty)
+    }
+
+    func test_getSleepResults_distinguishesMissingFileFromReadFailures() async throws {
+        let calendar = Calendar.current
+        let from = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 7, day: 1, hour: 12)))
+        let last = try XCTUnwrap(calendar.date(byAdding: .day, value: 3, to: from))
+        let to = calendar.startOfDay(for: last)
+        let missing = BlePsFtpException.responseError(errorCode: Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue)
+        let transferError = BlePsFtpException.responseError(errorCode: 500)
+        let malformed = Data([0xFF, 0xFE, 0xFD])
+        let responses: [Result<Data, Error>] = [
+            .failure(missing),
+            .failure(transferError), .failure(transferError), .failure(transferError),
+            .success(malformed), .success(malformed), .success(malformed),
+            .success(try PolarSleepUtilsTests.minimalValidSleepProtoData()), .success(malformed)
+        ]
+        mockClient.requestReturnValues = responses
+
+        let outcomes = try await api.getSleepResults(identifier: deviceId, fromDate: from, toDate: to)
+
+        XCTAssertEqual(outcomes.map(\.date), (0...3).compactMap { calendar.date(byAdding: .day, value: $0, to: from) })
+        guard outcomes.count == 4 else { return XCTFail("Expected one outcome per date") }
+        guard case .notFound = outcomes[0],
+              case .failure(_, let transferCause) = outcomes[1],
+              case .failure(_, let decodeCause) = outcomes[2],
+              case .available(_, let sleep) = outcomes[3] else {
+            return XCTFail("Unexpected sleep outcomes: \(outcomes)")
+        }
+        guard case let BlePsFtpException.responseError(code) = transferCause else {
+            return XCTFail("Expected the original transfer error")
+        }
+        XCTAssertEqual(code, 500)
+        XCTAssertFalse(decodeCause is BlePsFtpException)
+        XCTAssertNotNil(sleep.sleepStartTime)
+        XCTAssertNil(sleep.sleepSkinTemperatureResult)
+        XCTAssertEqual(mockClient.requestCalls.count, responses.count)
+
+        mockClient.requestReturnValues = responses
+        let legacy = try await api.getSleep(identifier: deviceId, fromDate: from, toDate: to)
+        XCTAssertEqual(legacy.count, 1)
+    }
+
+    func test_getSleepResults_wideRangeListsOnceAndSkipsMissingDayDirectories() async throws {
+        let days = try sleepTestDays(count: 8)
+        let listing = Protocol_PbPFtpDirectory.with {
+            $0.entries = ["20260708/", "SPROF/", "20260702", "20260701/"].map { name in
+                Protocol_PbPFtpEntry.with { $0.name = name; $0.size = 0 }
+            }
+        }
+        mockClient.requestReturnValues = [
+            .success(try listing.serializedData()),
+            .success(try PolarSleepUtilsTests.minimalValidSleepProtoData()),
+            .failure(missingSleepFile),
+            .failure(missingSleepFile)
+        ]
+
+        let outcomes = try await api.getSleepResults(identifier: deviceId, fromDate: days[0],
+                                                     toDate: Calendar.current.startOfDay(for: days[7]))
+
+        XCTAssertEqual(outcomes.map(\.date), days)
+        guard case .available = outcomes.first else { return XCTFail("Expected sleep for the first day") }
+        XCTAssertTrue(outcomes.dropFirst().allSatisfy { if case .notFound = $0 { return true }; return false })
+        XCTAssertEqual(try requestedSleepPaths(), [
+            "/U/0/", "/U/0/20260701/SLEEP/SLEEPRES.BPB", "/U/0/20260701/NSTRESUL/NSTRCONT.BPB",
+            "/U/0/20260708/SLEEP/SLEEPRES.BPB"
+        ])
+    }
+
+    func test_getSleepResults_belowThresholdReadsFilesWithoutListing() async throws {
+        let days = try sleepTestDays(count: 7)
+        mockClient.requestReturnValue = .failure(missingSleepFile)
+
+        let outcomes = try await api.getSleepResults(identifier: deviceId, fromDate: days[0], toDate: days[6])
+
+        XCTAssertEqual(outcomes.map(\.date), days)
+        XCTAssertEqual(try requestedSleepPaths(), (1...7).map { "/U/0/2026070\($0)/SLEEP/SLEEPRES.BPB" })
+    }
+
+    func test_getSleepResults_invalidDirectoryListingFallsBackToDirectReads() async throws {
+        let days = try sleepTestDays(count: 8)
+        mockClient.requestReturnValues = [
+            .success(Data([0x00])),
+            .success(try PolarSleepUtilsTests.minimalValidSleepProtoData())
+        ] + Array(repeating: .failure(missingSleepFile), count: 8)
+
+        let outcomes = try await api.getSleepResults(identifier: deviceId, fromDate: days[0], toDate: days[7])
+
+        XCTAssertEqual(outcomes.map(\.date), days)
+        guard case .available = outcomes.first else { return XCTFail("Expected sleep after falling back to direct reads") }
+        XCTAssertEqual(try requestedSleepPaths(), [
+            "/U/0/", "/U/0/20260701/SLEEP/SLEEPRES.BPB", "/U/0/20260701/NSTRESUL/NSTRCONT.BPB"
+        ] + (2...8).map { "/U/0/2026070\($0)/SLEEP/SLEEPRES.BPB" })
+    }
+
+    func test_getSleepResults_directoryListingCancellationPropagatesWithoutReadingFiles() async throws {
+        let days = try sleepTestDays(count: 8)
+        mockClient.requestReturnValues = [.failure(CancellationError())]
+
+        do {
+            _ = try await api.getSleepResults(identifier: deviceId, fromDate: days[0], toDate: days[7])
+            XCTFail("Expected cancellation to propagate")
+        } catch is CancellationError {
+            XCTAssertEqual(try requestedSleepPaths(), ["/U/0/"])
+        }
+    }
+
+    func test_getSleepResults_propagatesCancellationWithoutRetryingOrReadingLaterDates() async throws {
+        let from = makeUtcDate(year: 2026, month: 7, day: 1)
+        let to = makeUtcDate(year: 2026, month: 7, day: 3)
+        mockClient.requestReturnValues = [.failure(CancellationError())]
+
+        do {
+            _ = try await api.getSleepResults(identifier: deviceId, fromDate: from, toDate: to)
+            XCTFail("Expected cancellation to propagate")
+        } catch is CancellationError {
+            XCTAssertEqual(mockClient.requestCalls.count, 1)
+        }
     }
 
     // GIVEN a date's read fails once for a real (non-"no such file") reason, then succeeds
@@ -287,10 +414,28 @@ final class PolarBleApiImplSleepTests: XCTestCase {
         let result = try await api.getSleepData(identifier: deviceId, fromDate: day, toDate: day)
 
         XCTAssertTrue(result.isEmpty)
-        XCTAssertEqual(mockClient.requestCalls.count, 2)
+        XCTAssertEqual(mockClient.requestCalls.count, 1)
     }
 
     // MARK: - Helpers
+    private var missingSleepFile: BlePsFtpException {
+        .responseError(errorCode: Protocol_PbPFtpError.noSuchFileOrDirectory.rawValue)
+    }
+
+    private func sleepTestDays(count: Int) throws -> [Date] {
+        let calendar = Calendar.current
+        let from = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 7, day: 1, hour: 12)))
+        return try (0..<count).map { try XCTUnwrap(calendar.date(byAdding: .day, value: $0, to: from)) }
+    }
+
+    private func requestedSleepPaths() throws -> [String] {
+        try mockClient.requestCalls.map {
+            let operation = try Protocol_PbPFtpOperation(serializedBytes: $0)
+            XCTAssertEqual(operation.command, .get)
+            return operation.path
+        }
+    }
+
     private var restApiNotificationId: Int {
         Protocol_PbPFtpDevToHostNotification.restApiEvent.rawValue
     }

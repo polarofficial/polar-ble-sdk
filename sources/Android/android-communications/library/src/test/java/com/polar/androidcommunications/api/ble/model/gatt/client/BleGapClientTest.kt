@@ -8,6 +8,7 @@ import com.polar.androidcommunications.common.ble.ChannelUtils
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -15,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.After
 import org.junit.Test
 import java.util.UUID
 
@@ -36,6 +38,11 @@ class BleGapClientTest {
         txInterface = mockk(relaxed = true)
         every { txInterface.isConnected() } returns true
         sut = BleGapClient(txInterface)
+    }
+
+    @After
+    fun tearDown() {
+        unmockkObject(ChannelUtils.Companion)
     }
 
     /**

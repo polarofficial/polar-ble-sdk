@@ -40,11 +40,17 @@ internal class GattCallback(
         session: BDDeviceSessionImpl,
         gatt: BluetoothGatt,
         delayMs: Long = 0L,
+        allowInvalidated: Boolean = false,
         action: () -> Unit
     ) {
         scope.launch {
             if (delayMs > 0) delay(delayMs)
-            connectionHandler.dispatchGattCallback(session, gatt) { action() }
+            val dispatch = Runnable {
+                connectionHandler.dispatchGattCallback(session, gatt) {
+                    if (allowInvalidated || session.isGattActive(gatt)) action()
+                }
+            }
+            if (allowInvalidated) dispatch.run() else session.dispatchGattEvent(gatt, dispatch)
         }
     }
 
@@ -105,17 +111,24 @@ internal class GattCallback(
             indicatesPairingProblem = Pair(false, -1)
             if (newState == BluetoothGatt.STATE_CONNECTED) {
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-                    deviceSession.clearDisconnectReason()
-                    postGattEvent(deviceSession, gatt, CONNECTION_PARAMETER_NEGOTIATION_WAIT_DELAY) {
-                        deviceSession.markBondedAtConnection(
-                            deviceSession.bluetoothDevice.bondState == android.bluetooth.BluetoothDevice.BOND_BONDED
-                        )
-                        connectionHandler.connectionInitialized(deviceSession)
+                    deviceSession.dispatchGattEvent(gatt) {
+                        if (deviceSession.clearDisconnectReasonIfCurrent(gatt)) {
+                            postGattEvent(deviceSession, gatt, CONNECTION_PARAMETER_NEGOTIATION_WAIT_DELAY) {
+                                deviceSession.markBondedAtConnection(
+                                    deviceSession.bluetoothDevice.bondState == android.bluetooth.BluetoothDevice.BOND_BONDED
+                                )
+                                connectionHandler.connectionInitialized(deviceSession)
+                            }
+                        }
                     }
                 } else {
-                    postGattEvent(deviceSession, gatt) { connectionHandler.deviceDisconnected(deviceSession) }
+                    if (!deviceSession.invalidateGatt(gatt)) return
+                    postGattEvent(deviceSession, gatt, allowInvalidated = true) {
+                        connectionHandler.deviceDisconnected(deviceSession)
+                    }
                 }
             } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
+                if (!deviceSession.invalidateGatt(gatt)) return
                 val hadPendingDeviceCommand = deviceSession.isExpectedDeviceCommandDisconnectStillValid()
                 val pendingCommand = deviceSession.pendingDeviceCommand
                 val disconnectReason = when {
@@ -151,7 +164,7 @@ internal class GattCallback(
                 // Classify before the feature monitor can observe the disconnect;
                 // otherwise a terminal pairing failure can be parked for reconnect.
                 deviceSession.markDisconnect(disconnectReason, status)
-                postGattEvent(deviceSession, gatt, CONNECTION_PARAMETER_NEGOTIATION_WAIT_DELAY) {
+                postGattEvent(deviceSession, gatt, CONNECTION_PARAMETER_NEGOTIATION_WAIT_DELAY, allowInvalidated = true) {
                     connectionHandler.deviceDisconnected(deviceSession)
                 }
             }
@@ -178,17 +191,18 @@ internal class GattCallback(
             return
         }
 
-        deviceSession.serviceDiscovery?.cancel()
-        deviceSession.serviceDiscovery = null
-
-        if (status == BluetoothGatt.GATT_SUCCESS) {
-            deviceSession.handleServicesDiscovered()
-            postGattEvent(deviceSession, gatt, CONNECTION_PARAMETER_NEGOTIATION_WAIT_DELAY) {
-                connectionHandler.servicesDiscovered(deviceSession)
+        deviceSession.dispatchGattEvent(gatt) {
+            if (!deviceSession.finishServiceDiscovery(gatt)) return@dispatchGattEvent
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                if (deviceSession.handleServicesDiscovered(gatt)) {
+                    postGattEvent(deviceSession, gatt, CONNECTION_PARAMETER_NEGOTIATION_WAIT_DELAY) {
+                        connectionHandler.servicesDiscovered(deviceSession)
+                    }
+                }
+            } else {
+                BleLogger.e(TAG, "service discovery failed: $status")
+                postGattEvent(deviceSession, gatt) { connectionHandler.disconnectDevice(deviceSession) }
             }
-        } else {
-            BleLogger.e(TAG, "service discovery failed: $status")
-            postGattEvent(deviceSession, gatt) { connectionHandler.disconnectDevice(deviceSession) }
         }
     }
 
@@ -197,7 +211,7 @@ internal class GattCallback(
         BleLogger.d(TAG, "GATT onCharacteristicRead characteristic:${characteristic.uuid} status: $status")
         val deviceSession = sessions.getSession(gatt)
         if (deviceSession != null) {
-            deviceSession.handleCharacteristicRead(characteristic.service, characteristic, characteristic.value, status)
+            deviceSession.handleCharacteristicRead(gatt, characteristic, characteristic.value, status)
         } else {
             BleLogger.e(TAG, "Dead gatt event?")
             gatt.close()
@@ -209,7 +223,7 @@ internal class GattCallback(
         BleLogger.d(TAG, "GATT onCharacteristicRead characteristic:${characteristic.uuid} status: $status")
         val deviceSession = sessions.getSession(gatt)
         if (deviceSession != null) {
-            deviceSession.handleCharacteristicRead(characteristic.service, characteristic, value, status)
+            deviceSession.handleCharacteristicRead(gatt, characteristic, value, status)
         } else {
             BleLogger.e(TAG, "Dead gatt event?")
             gatt.close()
@@ -221,7 +235,7 @@ internal class GattCallback(
         BleLogger.d(TAG, "GATT onCharacteristicWrite characteristic:${characteristic.uuid} status: $status")
         val deviceSession = sessions.getSession(gatt)
         if (deviceSession != null) {
-            deviceSession.handleCharacteristicWrite(characteristic.service, characteristic, status)
+            deviceSession.handleCharacteristicWrite(gatt, characteristic, status)
         } else {
             BleLogger.e(TAG, "Dead gatt event?")
             gatt.close()
@@ -233,7 +247,10 @@ internal class GattCallback(
     override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
         val deviceSession = sessions.getSession(gatt)
         if (deviceSession != null) {
-            deviceSession.handleCharacteristicValueUpdated(characteristic.service, characteristic, characteristic.value)
+            val value = characteristic.value.copyOf()
+            deviceSession.dispatchGattEvent(gatt) {
+                deviceSession.handleCharacteristicValueUpdated(characteristic.service, characteristic, value)
+            }
         } else {
             BleLogger.e(TAG, "Dead gatt event?")
             gatt.close()
@@ -244,7 +261,10 @@ internal class GattCallback(
     override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
         val deviceSession = sessions.getSession(gatt)
         if (deviceSession != null) {
-            deviceSession.handleCharacteristicValueUpdated(characteristic.service, characteristic, value)
+            val snapshot = value.copyOf()
+            deviceSession.dispatchGattEvent(gatt) {
+                deviceSession.handleCharacteristicValueUpdated(characteristic.service, characteristic, snapshot)
+            }
         } else {
             BleLogger.e(TAG, "Dead gatt event?")
             gatt.close()
@@ -281,7 +301,7 @@ internal class GattCallback(
         BleLogger.d(TAG, "GATT onDescriptorWrite descriptor: ${descriptor.uuid} status: $status")
         val deviceSession = sessions.getSession(gatt)
         if (deviceSession != null) {
-            deviceSession.handleDescriptorWrite(descriptor.characteristic.service, descriptor.characteristic, descriptor.value, status)
+            deviceSession.handleDescriptorWrite(gatt, descriptor, status)
         } else {
             BleLogger.e(TAG, "Dead gatt event?")
             gatt.close()
@@ -293,7 +313,7 @@ internal class GattCallback(
         BleLogger.d(TAG, "onReadRemoteRssi status: $status")
         val deviceSession = sessions.getSession(gatt)
         if (deviceSession != null) {
-            deviceSession.handleRssiRead(rssi, status)
+            deviceSession.dispatchGattEvent(gatt) { deviceSession.handleRssiRead(rssi, status) }
         } else {
             BleLogger.e(TAG, "Dead gatt event?")
             gatt.close()
@@ -305,8 +325,10 @@ internal class GattCallback(
         BleLogger.d(TAG, "onMtuChanged status: $status")
         val deviceSession = sessions.getSession(gatt)
         if (deviceSession != null) {
-            deviceSession.handleMtuChanged(mtu, status)
-            postGattEvent(deviceSession, gatt) { connectionHandler.mtuUpdated(deviceSession) }
+            deviceSession.dispatchGattEvent(gatt) {
+                deviceSession.handleMtuChanged(mtu, status)
+                postGattEvent(deviceSession, gatt) { connectionHandler.mtuUpdated(deviceSession) }
+            }
         } else {
             BleLogger.e(TAG, "Dead gatt event?")
             gatt.close()

@@ -64,14 +64,25 @@ abstract class BleDeviceListener protected constructor(clients: Set<Class<out Bl
     abstract fun setOpportunisticScan(enable: Boolean)
 
     /**
-     * Produces: onNext:      When a advertisement has been detected <BR></BR>
-     * onError:     if scan start fails propagates BleStartScanError with error code <BR></BR>
-     * onCompleted: Non produced <BR></BR>
+     * Scans for live BLE advertisements, optionally emitting known sessions before scan results.
+     * A known session does not imply that the device is nearby or connected. Use
+     * [searchForNearbyDevices] for discovery without these cached results.
      *
-     * @param fetchKnownDevices, fetch known devices means bonded, already connected and already found devices <BR></BR>
-     * @return Flow stream <BR></BR>
+     * @param fetchKnownDevices If `true`, also emits the session cache, including sessions for
+     * previously seen or bonded devices and devices Android reports as GATT-connected or connecting.
+     * If `false`, emits only sessions detected through live advertisements.
+     * @return A flow of device sessions that does not complete normally. Scan-start failures are
+     * reported as [com.polar.androidcommunications.api.ble.exceptions.BleStartScanError].
      */
     abstract fun search(fetchKnownDevices: Boolean): Flow<BleDeviceSession>
+
+    /**
+     * Reports devices detected through live advertisements. The Android listener also reports
+     * devices already connected to the SDK or to Android over GATT, checking for connections once
+     * Bluetooth is on. Cached sessions alone are not discovery results.
+     * The default implementation scans for live advertisements only.
+     */
+    internal open fun searchForNearbyDevices(): Flow<BleDeviceSession> = search(false)
 
     /**
      * Set the preferred MTU. This value will be negotiated between the central and peripheral devices,

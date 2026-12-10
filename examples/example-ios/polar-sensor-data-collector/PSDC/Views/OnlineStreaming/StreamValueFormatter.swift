@@ -59,6 +59,8 @@ enum StreamValueFormatter {
             return .init(title: "Pressure values:", lines: ["Pressure \(f(m.pressureRecordingData.pressure))"], graph: nil)
         case .skinTemperature:
             return .init(title: "Skin temperature values:", lines: ["Skin temperature \(f(m.skinTemperatureRecordingData.temperature))"], graph: nil)
+        case .derivedMeasurement:
+            return nil
         }
     }
 }
