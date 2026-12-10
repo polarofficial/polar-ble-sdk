@@ -13,12 +13,12 @@ Polar Grit X2 Pro is a premium outdoor watch.
 Online streaming
 * Heart rate as beats per minute.
 * Accelerometer data with sample rate of 50 Hz and range of 8 G. Axis specific acceleration data in mG.
-* PPG
+* PPG at 13Hz, 20 channels (red, green, infrared)
 * [PP interval](./../PPIData.md) (milliseconds) representing cardiac pulse-to-pulse interval extracted from PPG signal.
-* Gyro
-* Magnetometer
-* Pressure
-* Skin temperature
+* Gyro at 50Hz
+* Magnetometer at 50Hz
+* Pressure at 1Hz
+* Skin temperature at 1Hz
 
 Data export
 * Sleep data
