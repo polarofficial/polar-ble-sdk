@@ -1,0 +1,10 @@
+{
+  "theme": {
+    "color": {
+      "standard-red": {
+        "light": "#D41029",
+        "dark": "#D41029"
+      }
+    }
+  }
+}
