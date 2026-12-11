@@ -1,0 +1,42 @@
+name: Release Android
+on: { workflow_call: {} }
+jobs:
+  build-and-attest:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, id-token: write, attestations: write }
+    defaults: { run: { working-directory: sources/Android/android-communications } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+
+      - name: Run SDK unit tests
+        run: ./gradlew :library:testSdkDebugUnitTest
+
+      - name: Build release AAR
+        run: ./gradlew :library:assembleSdkRelease
+
+      - name: Generate SBOM
+        run: ./gradlew :library:cyclonedxBom
+
+      - name: Stage AAR + SBOM
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp library/build/outputs/aar/library-sdk-release.aar \
+             "$GITHUB_WORKSPACE/dist/polar-ble-sdk-${{ github.ref_name }}.aar"
+          cp library/build/reports/cyclonedx/bom.json \
+             "$GITHUB_WORKSPACE/dist/polar-ble-sdk-${{ github.ref_name }}-android-sbom.cdx.json"
+
+      - name: Attest build provenance for the AAR
+        uses: actions/attest-build-provenance@v1
+        with: { subject-path: 'dist/*.aar' }
+
+      - name: Attest the SBOM against the AAR
+        uses: actions/attest-sbom@v1
+        with:
+          subject-path: 'dist/*.aar'
+          sbom-path: 'dist/*-android-sbom.cdx.json'
+
+      - uses: actions/upload-artifact@v4
+        with: { name: android-dist, path: dist/ }

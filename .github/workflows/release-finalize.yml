@@ -1,0 +1,29 @@
+name: Finalize release
+on: { workflow_call: {} }
+jobs:
+  finalize:
+    runs-on: ubuntu-latest
+    permissions: { contents: write, id-token: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Keyless-sign SHA256SUMS.txt (Sigstore OIDC, no private key)
+        working-directory: dist
+        run: |
+          cosign sign-blob --yes \
+            --output-signature SHA256SUMS.txt.sig \
+            --output-certificate SHA256SUMS.txt.pem \
+            SHA256SUMS.txt
+
+      - name: Create the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          draft: true   # release notes are written manually, then the draft is published

@@ -1,0 +1,49 @@
+name: Release iOS
+on: { workflow_call: {} }
+jobs:
+  archive-and-attest:
+    runs-on: macos-14
+    permissions: { contents: read, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+
+      - name: Run SDK tests
+        working-directory: sources/iOS/ios-communications
+        run: |
+          SIM=$(xcrun simctl list devices available | grep -m1 -oE '[0-9A-F-]{36}')
+          xcodebuild -workspace iOSCommunications.xcworkspace -scheme iOSCommunications \
+            -destination "platform=iOS Simulator,id=$SIM" test
+
+      - name: Archive the tagged source tree
+        run: |
+          V="${{ github.ref_name }}"
+          mkdir -p dist
+          git archive --format=zip --prefix="polar-ble-sdk-$V/" "$V" -o "dist/polar-ble-sdk-$V-source.zip"
+
+      - name: Generate SBOM
+        run: |
+          V="${{ github.ref_name }}"
+          brew install syft
+          # Package.resolved is gitignored; resolve it, then scan only the package manifest
+          swift package resolve
+          SBOM_SRC="$(mktemp -d)"
+          cp Package.swift Package.resolved "$SBOM_SRC/"
+          syft "dir:$SBOM_SRC" --source-name ios-communications --source-version "$V" \
+            -o "cyclonedx-json@1.5=$SBOM_SRC/sbom.json"
+          # Drop Syft's file components: they only carry the runner's temp path
+          jq 'del(.components[] | select(.type == "file"))' "$SBOM_SRC/sbom.json" \
+            > "dist/polar-ble-sdk-$V-ios-sbom.cdx.json"
+
+      - name: Attest build provenance for the source archive
+        uses: actions/attest-build-provenance@v1
+        with: { subject-path: 'dist/*-source.zip' }
+
+      - name: Attest the SBOM against the source archive
+        uses: actions/attest-sbom@v1
+        with:
+          subject-path: 'dist/*-source.zip'
+          sbom-path: 'dist/*-ios-sbom.cdx.json'
+
+      - uses: actions/upload-artifact@v4
+        with: { name: ios-dist, path: dist/ }

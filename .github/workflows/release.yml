@@ -1,0 +1,28 @@
+name: Release
+on:
+  push:
+    tags: ['[0-9]*.[0-9]*.[0-9]*']
+
+permissions:
+  contents: write        # create the GitHub Release
+  id-token: write        # OIDC for keyless attestations
+  attestations: write
+
+jobs:
+  attest-tag:
+    uses: ./.github/workflows/attest-tag.yml
+
+  android:
+    needs: attest-tag
+    uses: ./.github/workflows/release-android.yml
+
+  # The Java 17 branch does not affect iOS
+  ios:
+    needs: attest-tag
+    if: ${{ !endsWith(github.ref_name, '-java17') }}
+    uses: ./.github/workflows/release-ios.yml
+
+  finalize:
+    needs: [android, ios]
+    if: ${{ !failure() && !cancelled() }}
+    uses: ./.github/workflows/release-finalize.yml

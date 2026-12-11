@@ -1,0 +1,17 @@
+name: Attest release commit
+on: { workflow_call: {} }
+
+jobs:
+  attest-commit:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, id-token: write, attestations: write }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record commit metadata as an attestable artifact
+        run: |
+          mkdir -p dist
+          printf '%s' "${GITHUB_SHA}" > dist/release-commit.txt
+      - uses: actions/attest-build-provenance@v1
+        with: { subject-path: dist/release-commit.txt }
+      - uses: actions/upload-artifact@v4
+        with: { name: commit-dist, path: dist/ }
